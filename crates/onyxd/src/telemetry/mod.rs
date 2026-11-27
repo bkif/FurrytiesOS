@@ -1,8 +1,11 @@
 //! Hardware telemetry collectors for CPU, memory/disk, and GPU.
 
 pub mod cpu;
+pub mod disk;
 pub mod gpu;
 pub mod memory;
+pub mod network;
+pub mod thermals;
 
 use crate::telemetry::cpu::CpuSampler;
 use crate::telemetry::gpu::GpuSampler;
