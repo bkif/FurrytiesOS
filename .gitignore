@@ -1,0 +1,8 @@
+/target/
+**/*.rs.bk
+*.iso
+*.qcow2
+out/
+work/
+.DS_Store
+*.log

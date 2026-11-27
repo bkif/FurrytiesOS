@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/onyx-ipc",
+    "crates/onyxd",
+    "crates/onyx-ctl",
+    "crates/onyx-theme",
+    "crates/onyx-ui",
+    "crates/onyx-compositor",
+    "crates/onyx-shell",
+    "crates/onyx-term",
+    "crates/onyx-files",
+    "crates/onyx-monitor",
+    "crates/onyx-setup",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-Onyx-OS-Proprietary"
+authors = ["Onyx OS Team"]
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bincode = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+fontdue = "0.9"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zbus = "5"
+ratatui = "0.29"
+crossterm = "0.28"
+portable-pty = "0.8"
+vte = "0.15"
+regex = "1"
+git2 = { version = "0.20", default-features = false }
+walkdir = "2"
+dirs = "6"
+nix = { version = "0.29", features = ["signal", "process", "fs", "user"] }
+onyx-ipc = { path = "crates/onyx-ipc" }
+onyx-theme = { path = "crates/onyx-theme" }
+onyx-ui = { path = "crates/onyx-ui" }
