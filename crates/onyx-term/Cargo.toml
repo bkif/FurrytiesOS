@@ -1,0 +1,17 @@
+[package]
+name = "onyx-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+onyx-ipc.workspace = true
+onyx-theme.workspace = true
+onyx-ui.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+portable-pty.workspace = true
+vte.workspace = true
+regex.workspace = true
