@@ -7,8 +7,13 @@
 
 pub mod client;
 pub mod codec;
+pub mod compositor_types;
+pub mod metrics_types;
 pub mod protocol;
+pub mod router;
 pub mod server;
+pub mod subscription;
+pub mod theme_types;
 pub mod types;
 
 use std::path::PathBuf;
