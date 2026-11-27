@@ -1,0 +1,7 @@
+NAME="Onyx OS"
+PRETTY_NAME="Onyx OS"
+ID=onyx
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;103;80;164"
+HOME_URL="https://github.com/bkif/myos"

@@ -1,0 +1,16 @@
+[package]
+name = "onyx-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+onyx-ipc.workspace = true
+onyx-ui.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+git2.workspace = true
+walkdir.workspace = true
+dirs.workspace = true

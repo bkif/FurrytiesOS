@@ -1,0 +1,12 @@
+[Unit]
+Description=Onyx OS Hardware Telemetry & System Daemon
+After=network.target dbus.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/onyxd
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
