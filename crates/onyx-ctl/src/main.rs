@@ -1,5 +1,7 @@
 //! `onyx-ctl` — Onyx OS command-line control utility.
 
+mod format;
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use onyx_ipc::client::IpcClient;

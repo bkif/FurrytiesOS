@@ -1,6 +1,7 @@
 //! `onyxd` — Onyx OS hardware telemetry, profile, D-Bus, audio, and theme daemon.
 
 mod audio;
+mod config;
 mod dbus;
 mod profiles;
 mod state;
