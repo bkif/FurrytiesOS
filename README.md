@@ -38,6 +38,10 @@
 | `crates/onyx-files` | Binary | Native file manager with async FS ops, `git2` status, fuzzy search, preview pane |
 | `crates/onyx-monitor` | Binary | Real-time system monitor with 300-sample ring buffers, sparklines, process tree |
 | `crates/onyx-setup` | Binary | `ratatui` TUI installer for GPT/EFI/Btrfs subvolumes, `pacstrap`, and `systemd-boot` |
+| `crates/onyx-code` | Binary | Native Liquid Glass code editor with Rope buffer, syntax highlighter, and LSP client |
+| `crates/onyx-pkg` | Binary | Native Arch/AUR package manager with `vercmp`, dependency DAG resolver, and Btrfs rollbacks |
+| `crates/onyx-settings` | Binary | Liquid Glass system settings app & live Matugen/shader tuner |
+| `crates/onyx-ai` | Binary | Local Ollama streaming assistant with RAG context and allowlisted `onyx-ipc` action dispatcher |
 
 ## Default Keybindings (`ch-fr` / Swiss French)
 
@@ -77,6 +81,18 @@ make loc      # per-crate and total lines of code
 make iso      # build bootable Arch ISO (requires archiso)
 make qemu     # boot ISO in UEFI QEMU/KVM with 40G qcow2 disk
 ```
+
+## Automated ISO Builds & GitHub Releases
+
+Every push to `main` touching `crates/**`, `archiso-profile/**`, `Cargo.toml`, `Cargo.lock`, or `.github/workflows/build-iso.yml`—as well as any manual trigger—runs the **Build and Release Onyx OS ISO** GitHub Actions workflow inside an `archlinux:latest` container:
+
+1. **Trigger manually:** Open the repository's **Actions** tab on GitHub, select **Build and Release Onyx OS ISO**, and click **Run workflow**.
+2. **Download the ISO:** Open the **Releases** page and download the `onyx-os-YYYY.MM.DD-x86_64.iso` image and its matching `.sha256` checksum from the rolling **`latest-iso`** release (`Onyx OS Latest ISO`).
+3. **Verify and boot in QEMU/KVM:**
+   ```bash
+   sha256sum -c onyx-os-*.iso.sha256
+   ./scripts/run-qemu.sh onyx-os-*.iso
+   ```
 
 ## License
 

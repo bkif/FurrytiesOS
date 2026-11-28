@@ -1,0 +1,154 @@
+name: Build and Release Onyx OS ISO
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/**"
+      - "archiso-profile/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/build-iso.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-onyx-iso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-iso:
+    name: Build Bootable Onyx OS ISO (ArchLinux / mkarchiso)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Reclaim Runner Disk Space
+        run: |
+          echo "=== Disk usage before cleanup ==="
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache
+          echo "=== Disk usage after cleanup ==="
+          df -h
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Build Rust Workspace and ArchISO in archlinux:latest Container
+        run: |
+          docker run --rm --privileged \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -w /workspace \
+            archlinux:latest \
+            bash -euo pipefail -c '
+              echo "=== Initializing Arch Linux keyring & installing build toolchain ==="
+              pacman-key --init
+              pacman-key --populate archlinux
+              pacman -Syu --noconfirm --needed \
+                base-devel \
+                rustup \
+                archiso \
+                git \
+                binutils \
+                squashfs-tools \
+                dosfstools \
+                mtools \
+                libisoburn \
+                pkgconf \
+                libgit2 \
+                openssl
+
+              echo "=== Installing Rust stable toolchain ==="
+              rustup default stable
+              rustc --version
+              cargo --version
+
+              echo "=== Compiling Onyx OS workspace (release) ==="
+              cargo build --release --workspace
+
+              echo "=== Staging stripped Onyx OS binaries into archiso-profile ==="
+              STAGE_DIR="archiso-profile/airootfs/usr/local/bin"
+              mkdir -p "${STAGE_DIR}"
+              for bin in target/release/onyx*; do
+                if [[ -f "$bin" && -x "$bin" && "$bin" != *.d && "$bin" != *.rlib && "$bin" != *.so ]]; then
+                  name="$(basename "$bin")"
+                  install -Dm755 "$bin" "${STAGE_DIR}/${name}"
+                  strip --strip-unneeded "${STAGE_DIR}/${name}" || true
+                fi
+              done
+              chmod 755 "${STAGE_DIR}/onyx-session"
+              ls -lh "${STAGE_DIR}"
+
+              echo "=== Reclaiming Rust target/ disk space before mkarchiso ==="
+              rm -rf target
+              df -h
+
+              echo "=== Validating archiso-profile bootloaders and package list ==="
+              if [[ ! -d archiso-profile/efiboot ]]; then
+                cp -r /usr/share/archiso/configs/releng/efiboot archiso-profile/efiboot
+              fi
+              if [[ ! -d archiso-profile/syslinux ]]; then
+                cp -r /usr/share/archiso/configs/releng/syslinux archiso-profile/syslinux
+              fi
+              sed -i "/^systemd-boot$/d" archiso-profile/packages.x86_64
+
+              echo "=== Building Onyx OS ISO with mkarchiso ==="
+              rm -rf /tmp/onyx-work out
+              mkdir -p out
+              mkarchiso -v -w /tmp/onyx-work -o out/ archiso-profile/
+
+              echo "=== Generating SHA256 checksums ==="
+              (
+                cd out
+                shopt -s nullglob
+                for iso in *.iso; do
+                  sha256sum "$iso" > "${iso}.sha256"
+                done
+              )
+              ls -lh out/
+
+              echo "=== Cleaning temporary build directories & restoring ownership ==="
+              rm -rf /tmp/onyx-work
+              find "${STAGE_DIR}" -maxdepth 1 -type f -name "onyx*" ! -name "onyx-session" -delete
+              chown -R "${HOST_UID}:${HOST_GID}" out
+            '
+
+      - name: Verify Generated ISO Artifacts
+        run: |
+          ls -lh out/
+          test -n "$(find out -maxdepth 1 -name '*.iso' -print -quit)"
+          test -n "$(find out -maxdepth 1 -name '*.sha256' -print -quit)"
+          cat out/*.sha256
+
+      - name: Publish ISO & SHA256 to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-iso
+          name: Onyx OS Latest ISO
+          prerelease: true
+          make_latest: true
+          body: |
+            Automated **Onyx OS** bootable Arch Linux ISO build (`x86_64`, UEFI `systemd-boot` + BIOS `syslinux`).
+
+            - **Commit:** `${{ github.sha }}`
+            - **Branch:** `${{ github.ref_name }}`
+            - **Workflow Run:** `${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`
+
+            ### Quick Verification & QEMU Boot
+            ```bash
+            sha256sum -c onyx-os-*.iso.sha256
+            ./scripts/run-qemu.sh onyx-os-*.iso
+            ```
+          files: |
+            out/*.iso
+            out/*.sha256
