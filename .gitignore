@@ -1,8 +1,13 @@
 /target/
+target/
 **/*.rs.bk
 *.iso
+*.sha256
 *.qcow2
 out/
 work/
+/tmp/
 .DS_Store
 *.log
+archiso-profile/airootfs/usr/local/bin/onyx*
+!archiso-profile/airootfs/usr/local/bin/onyx-session

@@ -3,12 +3,13 @@ linux
 linux-firmware
 mkinitcpio-archiso
 syslinux
-systemd-boot
+squashfs-tools
 btrfs-progs
 cryptsetup
 dosfstools
 gptfdisk
 parted
+libgit2
 zram-generator
 networkmanager
 bluez
