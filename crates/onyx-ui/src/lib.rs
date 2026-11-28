@@ -1,17 +1,26 @@
 //! Onyx OS Liquid Glass UI Engine.
 //!
-//! Provides math primitives, analytical damped harmonic spring physics,
-//! a two-pass constraint-based Flexbox layout engine, retained reactive widgets
-//! with explicit interactive states, `fontdue` glyph rasterization & atlas
-//! packing, and OpenGL ES 3.0+ Dual-Kawase Liquid Glass shaders and batching.
+//! Provides 2D affine geometry & rounded-rect SDF math, OKLab perceptual color
+//! blending, analytical damped harmonic springs & cubic-bezier easing, two-pass
+//! constraint-based Flexbox layout, Z-index SDF hit-testing & focus-trap input,
+//! word-wrapping text shaping & `fontdue` glyph atlas packing, Dual-Kawase blur
+//! & Liquid Glass GLSL shaders with `bytemuck` instanced batching, and stateful
+//! interactive widgets.
 
+pub mod color;
+pub mod easing;
+pub mod flex_engine;
+pub mod geometry;
 pub mod input;
+pub mod input_system;
 pub mod layout;
 pub mod math;
 pub mod physics;
 pub mod renderer;
 pub mod text;
+pub mod text_engine;
 pub mod widget;
+pub mod widgets;
 
 use thiserror::Error;
 
