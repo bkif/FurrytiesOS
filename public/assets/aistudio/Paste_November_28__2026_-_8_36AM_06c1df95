@@ -1,0 +1,213 @@
+Loaded skill: prompt-writer
+Ran command: Repository discovery and LOC audit (`git status && git branch -a && git remote -v && git log --oneline -n 8 && echo "--- LOC ---" && make loc && echo "--- CARGO.TOML ---" && cat Cargo.toml`)
+Ran command: List workspace source files (`find crates archiso-profile scripts -type f | sort`)
+
+```markdown
+# Role & Mission
+You are an autonomous Principal Rust Systems Engineer, Wayland Compositor Architect, and Low-Level Graphics Engineer operating directly inside the local **Onyx OS** repository (`/home/antigravity/bkif/myos` or current workspace root). Your mission is to execute a single, uninterrupted autonomous engineering run that adds **at least +50,000 net new lines of genuine, compilable, production-grade Rust, GLSL/WGSL shaders, and build/test automation** across the Onyx OS workspace—expanding all 11 existing crates into deep, multi-module subsystems and introducing 4 new native Onyx OS applications (`onyx-code`, `onyx-pkg`, `onyx-settings`, `onyx-ai`)—and culminates in a strictly **NEW** GitHub Pull Request.
+
+# Repository Alignment & Verified Baseline
+The workspace uses Rust Edition 2021 (`resolver = "2"`), centralized `[workspace.dependencies]` in `Cargo.toml`, strict proprietary licensing (`LICENSE`: `All Rights Reserved — Onyx OS`), `Makefile` automation (`check`, `test`, `release`, `iso`, `qemu`, `lint`, `loc`, `clean`), and UEFI QEMU/KVM tooling (`scripts/run-qemu.sh`).
+
+### Current Workspace Baseline (12,289 LOC across 11 crates + `archiso-profile/` + `scripts/`)
+| Component | Kind | Baseline LOC | Key Existing Modules & Public APIs |
+| --- | --- | ---: | --- |
+| `crates/onyx-ipc` | Library | 1,561 | `protocol.rs` (`Envelope`, `Request`, `Response`, `Event`, `CompositorAction`, `WireFormat`), `codec.rs` (4-byte BE length-prefixed JSON/Bincode), `client.rs` (`IpcClient`), `server.rs` (`IpcServer`), `router.rs` (`IpcRouter`), `subscription.rs` (`EventTopic`, `SubscriptionFilter`), `types.rs`, `metrics_types.rs`, `theme_types.rs`, `compositor_types.rs` |
+| `crates/onyxd` | Binary | 1,412 | `main.rs`, `config.rs` (`DaemonConfig`), `state.rs` (`SharedDaemonState`), `profiles.rs` (`Gaming`/`DevAi`/`Silent`), `audio.rs` (`wpctl`), `telemetry/{cpu,memory,disk,network,gpu,thermals}.rs`, `dbus/{network,bluetooth}.rs` |
+| `crates/onyx-ctl` | Binary | 296 | `main.rs` (`clap` derive CLI), `format/table.rs` (Unicode box tables & sparklines) |
+| `crates/onyx-theme` | Library | 1,203 | `color_space.rs` (`Srgb`, `LinearRgb`, `Xyz`, `Lab`, `Hct`), `quantize.rs` (Wu 3D box quantizer), `palette.rs` (`TonalPalette`, `ThemeScheme`), `glass_uniforms.rs` (`LiquidGlassUniforms`), `export.rs` (JSON, CSS, ANSI 16/256) |
+| `crates/onyx-ui` | Library | 4,247 | `math.rs`, `geometry.rs` (`Vec4`, `Transform2D`, `RoundedRect` SDF), `color.rs` (`Oklab`, `LiquidGlassMaterial`), `physics.rs` (`Spring1D`, `Spring2D`), `easing.rs` (`CubicBezier`, `SpringColor`, `SpringRect`), `layout.rs`, `flex_engine.rs` (`LayoutTree`), `input.rs`, `input_system.rs` (`HitTestScene`, `FocusRing`), `text.rs` (`GlyphAtlas`), `text_engine.rs` (`TextShaper`), `renderer/{shaders,kawase,batch,pipeline}.rs`, `widgets/{button,glass_panel,label,modal,progress,scroll_view,slider,sparkline,text_input,toggle}.rs` |
+| `crates/onyx-compositor` | Binary | 1,032 | `state.rs` (`OnyxCompositorState`), `backend/{drm,winit}.rs`, `wayland/{xdg,layer_shell,xwayland}.rs`, `layout/tiling.rs` (`LayoutMode`, `AnimatedGeometry`), `input/keybinds.rs` (`XkbConfig` `ch-fr`), `render/glass_pass.rs`, `ipc_bridge.rs` |
+| `crates/onyx-shell` | Binary | 849 | `main.rs`, `wallpaper.rs`, `topbar.rs`, `dock.rs`, `control_center.rs`, `launcher.rs`, `notifications.rs`, `lockscreen.rs` |
+| `crates/onyx-term` | Binary | 520 | `main.rs`, `pty.rs` (`portable-pty`), `ansi.rs` (`vte::Perform`), `grid.rs` (10k scrollback), `splits.rs`, `gpu_render.rs` (WGSL shader) |
+| `crates/onyx-files` | Binary | 263 | `main.rs`, `fs_ops.rs`, `git_status.rs` (`git2`), `search.rs` (`walkdir`), `preview.rs`, `ui.rs` |
+| `crates/onyx-monitor` | Binary | 300 | `main.rs`, `history.rs` (300-sample ring buffers), `processes.rs` (`/proc` + `nix` signals), `ui.rs` |
+| `crates/onyx-setup` | Binary | 412 | `main.rs`, `disk.rs` (`lsblk` + GPT/EFI/Btrfs `@`, `@home`, `@snapshots`), `install.rs` (`pacstrap`, `fr_CH.UTF-8`, `systemd-boot`), `tui.rs` (`ratatui`) |
+| `archiso-profile/` + `scripts/` | ISO/QEMU | 194 | `profiledef.sh`, `packages.x86_64`, `pacman.conf`, `os-release`, `vconsole.conf`, `onyxd.service`, `onyx-session`, `run-qemu.sh` |
+
+### Shared Workspace Dependencies & Design Tokens
+- **Core Crates:** `tokio` (`full`), `serde`, `serde_json`, `bincode`, `thiserror`, `anyhow`, `tracing`, `tracing-subscriber`, `clap`, `image`, `fontdue`, `bytes`, `chrono`, `uuid`, `zbus`, `ratatui`, `crossterm`, `portable-pty`, `vte`, `regex`, `git2`, `walkdir`, `dirs`, `nix`, `bytemuck`.
+- **Target Defaults:** x86_64 Linux, Swiss French (`ch-fr` / `fr_CH.UTF-8`), NVIDIA proprietary GPU (Vulkan/DRM KMS + `nvidia-smi`/sysfs fallback), PipeWire (`wpctl`), Gaming (`Steam`, `Proton`, `GameMode`, `MangoHud`), and Dev-AI (`VS Code`, `Docker`, `Git`, `Ollama`).
+- **Visual Design Tokens:** Deep obsidian refractive glass (`alpha 0.58–0.74`), `14px` standard card corner radius, `999px` pill geometry for Top Bar (`36px`) and Dock (`56px`, parabolic hover magnification to `1.45x`), `1px` top-left Fresnel specular rim (`rgba(255,255,255,0.22)`), Dual-Kawase blur, normal-mapped edge refraction, RGB chromatic dispersion, and live Matugen HCT accent propagation over `onyx-ipc`.
+
+# Autonomous Execution Protocol (Solving Single-Turn Compression)
+You MUST NOT attempt to compress 50,000 lines into a handful of monolithic files or stop early. Execute the **14 Sequential Work Packages** below in a continuous, uninterrupted autonomous loop:
+1. Write **one complete, deeply implemented module file at a time** directly to disk.
+2. Immediately after completing each Work Package:
+   - Run `cargo check -p <crate>` and `cargo test -p <crate>`, resolving all compiler errors, borrow-checker issues, and test failures before advancing.
+   - Measure cumulative net added LOC via `git diff --shortstat main` and `make loc`.
+   - Commit the completed Work Package on the feature branch with a Conventional Commit message.
+3. **Never pause to ask for confirmation** between Work Packages. Continue autonomously through all 14 Work Packages until `git diff --shortstat main` confirms **>= +50,000 net insertions** and the entire workspace builds and passes all tests.
+4. **Hard Anti-Padding Rule:** Zero `todo!()`, zero `unimplemented!()`, zero stub functions, zero dummy structs, zero comment padding, and zero dead code. Every line must be genuine algorithmic, protocol, shader, layout, OS-integration, or test code.
+
+# Granular Implementation Plan (14 Work Packages — Target >= +50,000 Net LOC)
+
+## WP-01: `crates/onyx-ipc` Deep Protocol, Framing & Transport Engine (+3,600 LOC)
+- **Files to Create/Expand:**
+  - `src/protocol.rs` — Expand `Request`/`Response`/`Event` to cover `onyx-code`, `onyx-pkg`, `onyx-settings`, and `onyx-ai` RPCs (`QueryPackages`, `ApplySettings`, `AiPrompt`, `AiStreamChunk`, `SubscribeTopics(Vec<EventTopic>)`, `GetThermalZones`, `GetDiskMetrics`, `SetKeymap`, `SetGlassParams`).
+  - `src/codec.rs` — Add incremental streaming `FrameDecoder` (ring buffer handling partial TCP/Unix reads, frame checksum verification with CRC32, zstd/LZ4-style RLE optional payload compression flag, and zero-copy `BytesMut` framing).
+  - `src/client.rs` & `src/reconnect.rs` — Implement jittered exponential backoff state machine, request pipelining with concurrent in-flight correlation map, automatic topic re-subscription on reconnect, and health-check heartbeat pings.
+  - `src/server.rs`, `src/router.rs`, `src/rate_limit.rs` — Implement token-bucket per-client rate limiting, peer credential inspection (`SO_PEERCRED` UID/PID), per-client topic filter enforcement, and graceful drain timeout.
+  - `tests/ipc_stress.rs` — High-concurrency multi-client RPC, partial-frame fuzzing, backpressure lag recovery, and binary/JSON parity tests.
+
+## WP-02: `crates/onyxd` Hardware Telemetry, Profile Orchestrator & D-Bus Daemons (+4,000 LOC)
+- **Files to Create/Expand:**
+  - `src/daemon.rs` — Wire `DaemonConfig` hot-reload, structured `IpcRouter`, multi-rate polling loops (1 Hz CPU/RAM/GPU, 2 Hz disk/net, 0.2 Hz thermals/battery), and graceful `SIGTERM` cleanup.
+  - `src/telemetry/{cpu,memory,disk,network,gpu,thermals,battery,aggregator}.rs` — Full `/proc/stat` per-core + iowait/irq/steal deltas, rolling EMA/SMA windows, `/proc/meminfo` pressure stall (`/proc/pressure/{cpu,memory,io}` PSI), `/proc/diskstats` IOPS & queue depth, `/proc/net/dev` link speed & packet drops, NVIDIA `nvidia-smi` + `/sys/class/drm` + hwmon fan RPM, and `/sys/class/power_supply` battery telemetry.
+  - `src/profiles/{mod,manager,gaming,dev_ai,silent}.rs` — Atomic profile transactions with rollback on failure, CPU governor + EPP (`energy_performance_preference`), NVIDIA powermizer/power-limit hooks, `gamemoded` & `systemd` unit orchestration (`docker.service`, `ollama.service`).
+  - `src/dbus/{network_manager,bluez,upower,mpris}.rs` — D-Bus state caches, Wi-Fi WPA2/WPA3 profile builder, BlueZ pairing/trust/connect state machine, and MPRIS2 media player control.
+  - `src/audio/{mod,pipewire,mixer}.rs` — PipeWire sink/source/stream enumeration, per-app volume routing, and mute/default-device switching.
+  - `tests/telemetry_parsers.rs` — Extensive fixture-based parser tests for every `/proc`, `/sys`, `nvidia-smi`, `nmcli`, `bluetoothctl`, and `wpctl` format including malformed/empty/hardware-fallback edge cases.
+
+## WP-03: `crates/onyx-theme` Full CAM16/HCT Color Science & Shader Export Engine (+3,800 LOC)
+- **Files to Create/Expand:**
+  - `src/color/{mod,srgb,xyz_lab,cam16,hct,contrast}.rs` — Exact CIE CAM16 viewing conditions (`ViewingConditions::srgb()`), forward/inverse CAT16 chromatic adaptation, full `HctSolver` (Newton-Raphson + gamut intersection for exact chroma-preserving tone mapping), and WCAG 2.1 + APCA contrast solver ensuring accessible `on_*` pairs.
+  - `src/quantize/{mod,wu,kmeans,scorer}.rs` — Complete Wu 3D box quantizer followed by weighted Lab K-Means refinement (`QuantizerWsmeans`), hue histogram binning, and chroma/population/diversity seed ranking returning top-4 harmonized candidate seeds.
+  - `src/palette/{mod,tonal,scheme,harmonize}.rs` — Full Material 3 / Matugen dynamic scheme variants (`TonalSpot`, `Vibrant`, `Expressive`, `Fidelity`, `Monochrome`) with 13+ tone stops (`0, 4, 6, 10, 12, 17, 20, 22, 24, 30, 40, 50, 60, 70, 80, 87, 90, 92, 94, 95, 96, 98, 99, 100`) and semantic hue harmonization.
+  - `src/glass/{mod,uniforms,presets}.rs` — Physically motivated `LiquidGlassUniforms` solver adapting tint alpha (`0.58–0.74`), Fresnel rim brightness, shadow depth, blur radius, and chromatic dispersion to wallpaper luminance and Dark/Light mode.
+  - `src/export/{mod,json,css,terminal,gtk,hypr_waybar}.rs` — Exporters for JSON, CSS custom properties, ANSI 16/256 + TrueColor terminal themes, and GTK4/libadwaita CSS variables.
+  - `tests/hct_comprehensive.rs` — Round-trip Delta-E accuracy, WCAG contrast guarantees across 50+ seeds, Wu+KMeans wallpaper extraction, and exporter schema validation.
+
+## WP-04: `crates/onyx-ui` Advanced Shaders, Layout, Virtualization & Widget Suite (+3,800 LOC)
+- **Files to Create/Expand:**
+  - `src/renderer/{shaders,kawase,batch,sdf_atlas,effects}.rs` — Add GLSL ES 3.00 / 330 core shaders for SDF rounded-rect + gradient borders, Gaussian analytic rounded-rect drop shadows, subpixel glyph rendering, animated noise grain overlay for frosted glass, and `RenderGraph` pass dependency scheduler.
+  - `src/layout/{mod,grid,virtual_list}.rs` — Add CSS-style 2D `GridLayout` solver (`fr` tracks, `minmax`, spanning) and `VirtualList` viewport windowing calculator for 100,000+ rows at constant `O(visible)` cost.
+  - `src/widgets/{context_menu,tabs,toast,tree_view,color_picker,chart,tooltip,command_palette}.rs` — 8 additional stateful Liquid Glass widgets with full `Default`, `Hover`, `FocusVisible`, `Active`, and `Disabled` states, keyboard navigation (`Up`/`Down`/`Enter`/`Esc`), and spring transitions.
+  - `src/a11y.rs` — Accessibility tree (`Role`, `AriaState`, live-region announcements, focus-ring bounds).
+  - `tests/ui_advanced_tests.rs` — Grid layout, virtual list windowing, render graph pass ordering, context menu/tree view/tabs/command palette state machines.
+
+## WP-05: `crates/onyx-compositor` Wayland Shell, Tiling Solvers & Liquid Glass Render Pipeline (+4,500 LOC)
+- **Files to Create/Expand:**
+  - `src/backend/{drm,winit,headless,output_manager}.rs` — Multi-monitor layout solver (horizontal/vertical arrangement, per-output DPI scaling, VRR/adaptive-sync policy, DPMS power states, headless test backend).
+  - `src/wayland/{xdg,layer_shell,xwayland,session_lock,clipboard,dnd,screencopy}.rs` — Complete `xdg_toplevel`/`xdg_popup` constraint positioning, `wlr_layer_shell_v1` exclusive zones & keyboard interactivity modes, `ext-session-lock-v1` surface lifecycle, primary-selection/clipboard data-offer broker, drag-and-drop state machine, and screencopy frame damage tracker.
+  - `src/layout/{tiling,bsp_tree,master_stack,monocle,floating,snap}.rs` — Explicit mutable `BspTree` (insert, remove, rotate, swap, resize split ratio, directional focus `Left`/`Right`/`Up`/`Down`), `MasterStack` (dynamic `nmaster` & `mfact`), `Monocle`, `Floating` (edge/window magnetic snapping), and scratchpad workspace.
+  - `src/input/{keybinds,xkb_ch_fr,gestures,pointer_constraints}.rs` — Full `ch-fr` Swiss French keymap table, user-overridable TOML/JSON keybind parser, 3-finger/4-finger touchpad gesture recognizer (workspace swipe, overview, control center), and pointer lock/confine for gaming.
+  - `src/render/{glass_pass,damage,scene_graph,animations}.rs` — Damage-rect accumulation, Z-layered scene graph (Background -> Bottom -> Tiled -> Floating -> Top -> Fullscreen -> Overlay -> Lock), window open/close/workspace-slide spring animations, and Dual-Kawase blur region culling.
+  - `src/ipc_bridge.rs` — Bidirectional sync with `onyxd` and `$XDG_RUNTIME_DIR/onyx.sock`.
+  - `tests/compositor_integration.rs` — Multi-monitor tiling, BSP tree mutations, directional focus, layer-shell exclusive zones, gesture recognition, and workspace animations.
+
+## WP-06: `crates/onyx-shell` Complete Liquid Glass Desktop Environment (+4,200 LOC)
+- **Files to Create/Expand:**
+  - `src/shell_state.rs` & `src/surface_manager.rs` — Multi-surface `wlr-layer-shell` orchestrator managing Top Bar, Dock, Control Center, Launcher, Notifications, OSD, Alt-Tab Switcher, and Lockscreen across multi-monitor setups.
+  - `src/topbar/{mod,workspaces,tray,telemetry,clock,media}.rs` — `36px` floating pill Top Bar with interactive workspace indicators, active app breadcrumb, live CPU/RAM/GPU sparklines, MPRIS media pill, system tray status icons, and calendar popover trigger.
+  - `src/dock/{mod,magnify,apps,running_windows}.rs` — `56px` floating pill Dock with continuous parabolic hover magnification (`1.0x -> 1.45x`), bounce launch animation, running dot badges, window preview tooltip, and drag-to-reorder pinned apps.
+  - `src/control_center/{mod,wifi_panel,bluetooth_panel,audio_panel,profile_panel,theme_panel}.rs` — `380px` glass drawer with interactive Wi-Fi network list + password prompt, Bluetooth device list, PipeWire sink/source sliders + per-app mixer, `Gaming`/`Dev-IA`/`Silent` switcher, and live Matugen wallpaper/seed/dark-light tuner.
+  - `src/launcher/{mod,desktop_index,fuzzy,calc,clipboard,plugins}.rs` — `Super+Space` modal with full `.desktop` indexer, Smith-Waterman fuzzy scoring, scientific math evaluator (`+ - * / ^ % sqrt sin cos log`), clipboard history browser, and `>cmd` / `=math` / `@file` prefix plugins.
+  - `src/notifications/{mod,toast_stack,drawer,rules}.rs` — Do-Not-Disturb mode, urgency styling (`Low`/`Normal`/`Critical`), action buttons, auto-expire timers, and persistent grouped drawer.
+  - `src/osd.rs`, `src/switcher.rs`, `src/lockscreen.rs`, `src/wallpaper.rs` — Volume/brightness glass OSD pill, `Alt+Tab` window switcher with live workspace filter, `ext-session-lock-v1` PAM-ready lockscreen with failed-attempt shake spring, and cross-fading wallpaper engine.
+  - `tests/shell_components.rs` — End-to-end tests for launcher fuzzy/math/plugins, dock magnification math, notification grouping/DND, control center actions, and lockscreen state machine.
+
+## WP-07: `crates/onyx-term` Full VT100/xterm-256color/TrueColor GPU Terminal (+4,000 LOC)
+- **Files to Create/Expand:**
+  - `src/ansi/{mod,parser,sgr,osc,csi,modes}.rs` — Complete `vte::Perform` implementation: SGR (bold, dim, italic, underline, curly underline, blink, inverse, strikethrough, 16/256/24-bit TrueColor), CSI (cursor movement, scroll regions `DECSTBM`, insert/delete lines/chars, erase line/display `EL`/`ED`, device status reports), OSC (`0`/`2` window title, `8` hyperlinks, `52` clipboard), DEC private modes (alternate screen `1049`, bracketed paste `2004`, SGR mouse `1000`/`1002`/`1006`, cursor visibility `25`, focus events `1004`).
+  - `src/grid/{mod,buffer,scrollback,selection,search,reflow}.rs` — 10,000-line ring-buffer scrollback with soft-wrap line reflow on terminal resize, character/word/line/block selection, and incremental regex search with match highlighting and next/prev navigation.
+  - `src/splits.rs` & `src/tabs.rs` — Recursive split-pane binary tree (split H/V, close, resize ratio, directional focus, zoom pane) + multi-tab bar controller.
+  - `src/gpu_render/{mod,shaders,atlas,renderer}.rs` — Complete WGSL instanced cell/glyph/cursor/decoration shader pipeline, dynamic `fontdue` glyph cache with bold/italic slots, spring-interpolated cursor (block/beam/underline), and live `onyx-theme` ANSI-16 + Liquid Glass alpha sync.
+  - `src/pty.rs` & `src/config.rs` — Async `portable-pty` bridge, shell detection, keybinding encoder (VT/xterm modifiers), and TOML/JSON config loader.
+  - `tests/terminal_emulation.rs` — Scroll regions, line reflow on resize, alternate screen restore, TrueColor/256-color SGR, OSC 8 hyperlinks, regex search, and split-pane layout tests.
+
+## WP-08: `crates/onyx-files` Native Liquid Glass File Manager (+3,600 LOC)
+- **Files to Create/Expand:**
+  - `src/fs_ops/{mod,listing,transfer,trash,archive,permissions}.rs` — Async `tokio` directory listing with sorting (name, size, mtime, type) & hidden-file toggle, progress-reporting copy/move/delete queue with conflict resolution (`Overwrite`/`Skip`/`Rename`), XDG Trash (`~/.local/share/Trash`) support, `tar`/`zip` archive inspection & extraction hooks, and POSIX chmod/symlink helpers.
+  - `src/git_status.rs` — Full `git2` status + branch/ahead-behind/stash summary + directory status rollup badges (`Modified`, `Added`, `Untracked`, `Conflicted`, `Ignored`).
+  - `src/search/{mod,indexer,fuzzy}.rs` — Asynchronous incremental directory indexer, glob + fuzzy filename matcher, and file-type filters.
+  - `src/preview/{mod,text,syntax,image_meta,hex}.rs` — Async preview dispatcher: lightweight keyword syntax tokenizer for Rust/C/Python/JS/JSON/TOML/Shell, image dimension & EXIF/format metadata reader, binary hex-dump previewer, and directory stats preview.
+  - `src/tabs.rs`, `src/bookmarks.rs`, `src/ui.rs` — Multi-tab navigation with back/forward history stack, XDG user-dirs + mounted volumes sidebar, breadcrumb path bar, list/grid view toggle, dual-pane mode, and preview pane rendered via `onyx-ui`.
+  - `tests/files_operations.rs` — Async copy/move/rename/delete/trash roundtrips, conflict resolution, git status detection in temp repos, fuzzy search, and hex/text preview tests.
+
+## WP-09: `crates/onyx-monitor` Real-Time System & Process Monitor (+3,500 LOC)
+- **Files to Create/Expand:**
+  - `src/history.rs` — 300-sample multi-series ring buffers (aggregate + per-core CPU, RAM/Swap/Cache, GPU util/VRAM/clocks/power/temp, disk read/write KiB/s, net Rx/Tx bytes/s) with min/max/avg/p95 analytics.
+  - `src/processes/{mod,scanner,tree,signals,filter}.rs` — Full `/proc/[pid]/{stat,status,cmdline,io,fd}` scanner computing per-process delta CPU%, RSS/PSS memory, disk I/O rate, thread count, parent-child process tree builder, fuzzy search/filter, column sorting, and safe `SIGTERM`/`SIGKILL`/`SIGSTOP`/`SIGCONT`/`renice` controls.
+  - `src/alerts.rs` — Configurable threshold alert engine (high CPU/GPU temp, VRAM > 90%, OOM pressure) dispatching `NotificationPayload` via `onyx-ipc`.
+  - `src/export.rs` — CSV and JSON telemetry snapshot exporter for performance diagnostics.
+  - `src/ui/{mod,overview,gpu_view,process_view,storage_net}.rs` — Multi-tab `onyx-ui` Liquid Glass dashboard with `SparklineWidget`, `ProgressWidget` circular/linear gauges, thermal cards, and virtualized process table.
+  - `tests/monitor_tests.rs` — Ring-buffer statistics, process tree construction, delta CPU% calculation, alert hysteresis, and CSV/JSON export validation.
+
+## WP-10: `crates/onyx-ctl` & `crates/onyx-setup` + `archiso-profile/` (+3,600 LOC)
+- **Files to Create/Expand:**
+  - `crates/onyx-ctl/src/{cli,commands/{mod,status,theme,mode,audio,network,bluetooth,notify,workspaces,pkg,ai,info},format/{mod,table,colors,json}}.rs` — Complete CLI covering all `onyxd`, `onyx-compositor`, `onyx-pkg`, and `onyx-ai` IPC endpoints with `--json`, `--watch` live refresh mode, ANSI 24-bit color swatches for `theme`, and Unicode sparklines for `status`.
+  - `crates/onyx-setup/src/{disk,btrfs,install,bootloader,network,locale,validate,tui}.rs` — Full `lsblk --json` + NVMe/SATA/VirtIO partition planner, optional LUKS2 encryption plan, Btrfs subvolumes (`@`, `@home`, `@snapshots`, `@var_log`, `@var_cache`), `fstab` generator, `systemd-boot` loader & entry generator (with `nvidia-drm.modeset=1`), `fr_CH.UTF-8` & `ch-fr` configuration, modular package profiles (Base, NVIDIA RTX, Gaming, Dev-AI), pre-flight validation checks, and full 7-step `ratatui` TUI wizard with live install log viewer.
+  - `archiso-profile/` & `scripts/` — Expand `profiledef.sh`, `packages.x86_64`, `airootfs/etc/systemd/system/*`, `airootfs/etc/xdg/onyx/*` default configs, `scripts/verify-iso.sh`, and `scripts/run-qemu.sh` (all passing `bash -n` and `shellcheck`).
+  - `crates/onyx-setup/tests/installer_plan.rs` — Partition plan, Btrfs fstab, LUKS2, `systemd-boot` entry, and package resolver verification tests.
+
+## WP-11: NEW Crate `crates/onyx-code` — Native Liquid Glass Code Editor (+4,200 LOC)
+Add `"crates/onyx-code"` to root `Cargo.toml` workspace members.
+- **Files to Create:**
+  - `crates/onyx-code/Cargo.toml`
+  - `src/main.rs`
+  - `src/buffer/{mod,rope,history,cursor,selection}.rs` — Balanced B-tree/Piece-Rope UTF-8 text buffer (`O(log N)` insert/delete/line-index/char-offset), multi-cursor & multi-selection editing, transactional undo/redo tree with edit coalescing, and line-ending (`LF`/`CRLF`) preservation.
+  - `src/syntax/{mod,lexer,languages,theme_map}.rs` — Incremental line-state tokenizer supporting Rust, GLSL/WGSL, TOML, JSON, Shell, Markdown, and C/C++ mapped directly to `onyx-theme` HCT tokens.
+  - `src/lsp/{mod,protocol,client,diagnostics,completion}.rs` — Async JSON-RPC 2.0 `Content-Length` framed LSP client over stdio (`initialize`, `textDocument/didOpen`, `didChange`, `completion`, `hover`, `gotoDefinition`, `publishDiagnostics`).
+  - `src/search.rs` — Workspace-wide regex & literal find/replace with match previews.
+  - `src/workspace/{mod,file_tree,tabs,terminal_dock}.rs` — Project file tree with `git2` badges, dirty-indicator tab bar, split editors, and integrated terminal panel hooks.
+  - `src/ui.rs` — Full `onyx-ui` Liquid Glass editor chrome (gutter line numbers, minimap bar, diagnostic squiggles, completion popup, status bar).
+  - `tests/editor_tests.rs` — Rope stress tests (100k+ chars, UTF-8 multibyte, undo/redo, multi-cursor), syntax tokenization, LSP framing roundtrip, and workspace search tests.
+
+## WP-12: NEW Crate `crates/onyx-pkg` — Native Arch/AUR Package & Snapshot Manager (+3,800 LOC)
+Add `"crates/onyx-pkg"` to root `Cargo.toml` workspace members.
+- **Files to Create:**
+  - `crates/onyx-pkg/Cargo.toml`
+  - `src/main.rs`
+  - `src/alpm/{mod,db_parser,version,package}.rs` — Native Arch Linux `/var/lib/pacman/local` database (`desc`, `files`, `mtree`) parser and exact `vercmp` (epoch:pkgver-pkgrel) version comparison algorithm.
+  - `src/resolver/{mod,graph,sat}.rs` — Dependency DAG builder, topological install ordering, conflict/provider/cycle detection, and orphan package detector.
+  - `src/aur/{mod,rpc,pkgbuild}.rs` — AUR RPC v5 JSON metadata model, dependency parser, and `PKGBUILD` safety auditor (detecting suspicious curl-pipe-sh, unexpected root writes, missing checksums).
+  - `src/snapshots/{mod,btrfs,rollback}.rs` — Pre/post-transaction Btrfs snapshot planner (`/.snapshots/onyx-pkg-<timestamp>`), manifest recorder, and atomic rollback command generator.
+  - `src/transaction.rs` & `src/ui.rs` — Atomic transaction planner (Install, Upgrade, Remove, Rollback) and `onyx-ui` Liquid Glass package browser & update manager UI.
+  - `tests/pkg_tests.rs` — Arch `vercmp` edge cases, local DB parser fixtures, DAG cycle/conflict resolution, `PKGBUILD` auditor, and Btrfs snapshot rollback plans.
+
+## WP-13: NEW Crate `crates/onyx-settings` — Liquid Glass System Settings & Live Shader Tuner (+3,600 LOC)
+Add `"crates/onyx-settings"` to root `Cargo.toml` workspace members.
+- **Files to Create:**
+  - `crates/onyx-settings/Cargo.toml`
+  - `src/main.rs`
+  - `src/schema/{mod,appearance,display,input,network,audio,power,gaming,dev_ai}.rs` — Strongly-typed versioned settings schema persisted to `~/.config/onyx/settings.json` with atomic write-rename and schema migration.
+  - `src/tuner.rs` — Live Liquid Glass & Matugen HCT tuner: adjusts `blur_radius`, `refraction_ior`, `chromatic_offset`, `tint_alpha`, `corner_radius`, wallpaper path, seed hex, and Dark/Light mode, immediately broadcasting `Request::ApplyTheme` over `onyx-ipc`.
+  - `src/pages/{mod,appearance,displays,keyboard,network,bluetooth,sound,profiles,about}.rs` — Dedicated `onyx-ui` settings pages including Swiss French (`ch-fr`) keymap tester, multi-monitor arrangement preview, PipeWire audio routing, and hardware summary.
+  - `src/search.rs` — Settings deep-link search indexing every setting label, description, and keyword.
+  - `tests/settings_tests.rs` — Schema serialization/migration, live glass uniform clamping, settings search ranking, and IPC sync tests.
+
+## WP-14: NEW Crate `crates/onyx-ai` — Local Ollama Assistant & System Action Dispatcher (+3,600 LOC)
+Add `"crates/onyx-ai"` to root `Cargo.toml` workspace members.
+- **Files to Create:**
+  - `crates/onyx-ai/Cargo.toml`
+  - `src/main.rs`
+  - `src/ollama/{mod,client,types,stream}.rs` — Zero-bloat async HTTP/1.1 streaming client for local Ollama (`http://127.0.0.1:11434/api/{tags,chat,generate,embeddings}`) with NDJSON chunk parser, connection error/offline fallback handling, and model pull progress tracking.
+  - `src/context/{mod,system_prompt,memory,rag}.rs` — Rolling conversation memory with token budget estimator, live system telemetry injection (from `onyxd` `GetStatus`), and local cosine-similarity embedding index for Onyx OS docs/configs.
+  - `src/actions/{mod,parser,executor,safety}.rs` — Structured tool-call parser and allowlisted `onyx-ipc` action dispatcher (switch profile, apply theme/wallpaper, adjust volume/brightness, send notification, switch workspace) with explicit confirmation gate for destructive actions.
+  - `src/ui.rs` — `onyx-ui` Liquid Glass slide-over AI chat & command drawer with streaming markdown blocks, code copy buttons, and model selector.
+  - `tests/ai_tests.rs` — NDJSON stream parsing, token-budget truncation, cosine similarity retrieval, structured tool-call parsing, and safety allowlist enforcement tests.
+
+# Data Models, State & Resilience Requirements
+- **Explicit State Handling:** Every UI view, daemon service, and CLI command must explicitly handle `Loading`, `Empty`, `Error(msg)`, and `HardwareFallback` states (e.g., DRM sysfs when `nvidia-smi` is absent, offline theme preview when `onyxd` is not running, graceful offline banner when `ollama.service` is stopped).
+- **UI/UX Consistency:** Every `onyx-ui` widget across all apps must render explicit `Default`, `Hover`, `FocusVisible`, `Active`, and `Disabled` states, honor dynamic DPI scaling (`1280x720` through `3840x2160`), and support full keyboard navigation (`Tab`, `Shift+Tab`, arrows, `Enter`, `Esc`).
+- **Makefile Update:** Update root `Makefile` `iso` target so all 12 release binaries (`onyxd`, `onyx-ctl`, `onyx-compositor`, `onyx-shell`, `onyx-term`, `onyx-files`, `onyx-monitor`, `onyx-setup`, `onyx-code`, `onyx-pkg`, `onyx-settings`, `onyx-ai`) are packaged cleanly.
+
+# Acceptance Criteria
+- [ ] Net new lines added across the workspace (`git diff --shortstat main` / `make loc`) is **>= +50,000 net LOC** (bringing total workspace LOC to **>= 62,289 LOC**).
+- [ ] All **15 crates** (3 libraries + 12 binaries) pass `cargo check --workspace`, `cargo test --workspace`, and `cargo build --release --workspace` with **0 errors**.
+- [ ] All shell scripts (`scripts/*.sh`, `archiso-profile/profiledef.sh`, `archiso-profile/airootfs/usr/local/bin/onyx-session`) pass `bash -n` and `shellcheck` with executable permissions.
+- [ ] Zero `todo!()`, `unimplemented!()`, stub placeholders, or dead-code padding anywhere in the diff.
+- [ ] `LICENSE` remains strict `All Rights Reserved — Onyx OS`.
+- [ ] A strictly **NEW** GitHub Pull Request is created from a brand-new branch (`feat/onyx-os-50k-expansion`).
+
+# Verification & Self-Correction Loop
+1. After **every Work Package (WP-01 through WP-14)**:
+   - Run `cargo check -p <crate>` and `cargo test -p <crate>`.
+   - Fix all compiler errors, borrow-checker issues, and failing tests immediately before moving to the next package.
+   - Run `git diff --shortstat main` to track cumulative net LOC; if any package falls short of its LOC target, deepen real algorithmic/protocol/UI/test coverage before committing.
+2. After WP-14 completes:
+   - Run `cargo check --workspace`, `cargo test --workspace`, and `cargo build --release --workspace`.
+   - Run `bash -n` and `shellcheck` on all shell scripts.
+   - Run `make loc` and `git diff --shortstat main` to verify **>= +50,000 net insertions**.
+
+# Strict Execution & NEW GitHub Pull Request Rules
+1. **Workspace-Only Edits:** Create and edit all files directly on disk. **NEVER** paste, print, or dump file contents into your chat response.
+2. **Fresh Branch Setup:** Run `git fetch origin && git checkout main && git pull origin main`, then create a brand-new branch: `git checkout -b feat/onyx-os-50k-expansion`. **NEVER** reuse an existing branch or push onto an existing Pull Request.
+3. **Incremental Commits:** Commit each completed Work Package with Conventional Commits (`feat(ipc): ...`, `feat(onyxd): ...`, `feat(theme): ...`, `feat(ui): ...`, `feat(compositor): ...`, `feat(shell): ...`, `feat(term): ...`, `feat(files): ...`, `feat(monitor): ...`, `feat(setup): ...`, `feat(code): ...`, `feat(pkg): ...`, `feat(settings): ...`, `feat(ai): ...`).
+4. **Push & Open Strictly NEW PR:** Push with `git push -u origin feat/onyx-os-50k-expansion` and create a new PR using `gh pr create --base main --head feat/onyx-os-50k-expansion --title "feat(onyx-os): +50,000 LOC deep systems, compositor, shaders & native app expansion" --body "<per-crate before/after LOC table, architectural summary, and verification results>"`.
+5. **Final Chat Response Format:** Reply **ONLY** with:
+   - A per-crate before/after LOC table confirming **>= +50,000 net new lines**.
+   - Verification results (`cargo check --workspace`, `cargo test --workspace`, `cargo build --release --workspace`, `shellcheck`).
+   - The direct URL to the **NEW** GitHub Pull Request.
+```

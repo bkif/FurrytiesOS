@@ -1,18 +1,35 @@
-//! `onyx-setup` — Onyx OS interactive TUI installer (`ratatui` + `crossterm`).
-
-mod disk;
-mod install;
-mod tui;
+//! `onyx-setup` — Onyx OS interactive TUI & scriptable installer binary.
 
 use anyhow::Result;
 use clap::Parser;
+use onyx_setup::disk::discover_disks;
+use onyx_setup::install::{build_full_installation_plan, InstallConfig};
+use onyx_setup::tui;
+use onyx_setup::validate::validate_install_config;
+use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(name = "onyx-setup", version, about = "Onyx OS TUI Installer")]
+#[command(name = "onyx-setup", version, about = "Onyx OS UEFI/Btrfs/LUKS2 Installer")]
 struct Args {
-    /// Print the generated partition and package plan without launching the TUI.
+    /// Print the generated partition, bootloader, and package plan without launching the TUI.
     #[arg(long)]
     print_plan: bool,
+
+    /// Export the complete installation blueprint as JSON to a file path.
+    #[arg(long)]
+    export_plan: Option<PathBuf>,
+
+    /// Enable LUKS2 encryption in `--print-plan` / `--export-plan` mode.
+    #[arg(long)]
+    luks2: bool,
+
+    /// Target block device override (e.g. /dev/nvme0n1).
+    #[arg(long)]
+    disk: Option<String>,
+
+    /// Validate configuration and exit with non-zero status on errors.
+    #[arg(long)]
+    validate_only: bool,
 
     /// Run the TUI wizard in dry-run mode (do not modify disks).
     #[arg(long, default_value_t = true)]
@@ -21,15 +38,41 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    if args.print_plan {
-        let cfg = install::InstallConfig::default();
-        println!("=== Onyx OS Partition Plan ({}) ===", cfg.target_disk);
-        for cmd in disk::build_partition_plan(&cfg.target_disk) {
-            println!("  {cmd}");
+    let mut cfg = InstallConfig::default();
+    if let Some(d) = args.disk {
+        cfg.target_disk = d;
+    }
+    cfg.enable_luks2 = args.luks2;
+
+    if args.validate_only {
+        let disks = discover_disks();
+        let report = validate_install_config(&cfg, &disks);
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if !report.is_valid() {
+            anyhow::bail!("validation failed with {} error(s)", report.errors.len());
         }
-        println!("\n=== Selected Packages ===");
-        println!("  {}", install::resolve_packages(&cfg).join(" "));
         return Ok(());
     }
+
+    if let Some(path) = args.export_plan {
+        let plan = build_full_installation_plan(&cfg);
+        std::fs::write(&path, serde_json::to_string_pretty(&plan)?)?;
+        println!("Exported installation plan to {}", path.display());
+        return Ok(());
+    }
+
+    if args.print_plan {
+        let plan = build_full_installation_plan(&cfg);
+        println!("=== Onyx OS Partition Plan ({}) ===", plan.config.target_disk);
+        for cmd in &plan.partition_commands {
+            println!("  {cmd}");
+        }
+        println!("\n=== Selected Packages ({}) ===", plan.packages.len());
+        println!("  {}", plan.packages.join(" "));
+        println!("\n=== Primary Boot Entry ===");
+        println!("{}", plan.primary_boot_entry);
+        return Ok(());
+    }
+
     tui::run_wizard(args.dry_run)
 }

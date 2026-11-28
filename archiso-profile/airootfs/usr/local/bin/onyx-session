@@ -2,16 +2,48 @@
 set -euo pipefail
 
 export XDG_CURRENT_DESKTOP="Onyx"
+export XDG_SESSION_DESKTOP="onyx"
 export XDG_SESSION_TYPE="wayland"
-export XKB_DEFAULT_LAYOUT="ch"
-export XKB_DEFAULT_VARIANT="fr"
+export MOZ_ENABLE_WAYLAND=1
+export QT_QPA_PLATFORM="wayland;xcb"
+export SDL_VIDEODRIVER="wayland"
+export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-ch}"
+export XKB_DEFAULT_VARIANT="${XKB_DEFAULT_VARIANT:-fr}"
+export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-caps:escape}"
+export RUST_LOG="${RUST_LOG:-info}"
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$RUNTIME_DIR/onyx"
+chmod 700 "$RUNTIME_DIR/onyx"
+
+PIDS=()
+
+cleanup() {
+    local pid
+    for pid in "${PIDS[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+        fi
+    done
+    wait 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+if [[ -x /usr/local/bin/onyxd ]] && ! pgrep -x onyxd >/dev/null 2>&1; then
+    /usr/local/bin/onyxd &
+    PIDS+=("$!")
+    sleep 0.3
+fi
 
 /usr/local/bin/onyx-compositor &
 COMP_PID=$!
+PIDS+=("$COMP_PID")
 
 sleep 0.5
-/usr/local/bin/onyx-shell &
-SHELL_PID=$!
 
-trap 'kill "$SHELL_PID" "$COMP_PID" 2>/dev/null || true' EXIT INT TERM
+if [[ -x /usr/local/bin/onyx-shell ]]; then
+    /usr/local/bin/onyx-shell &
+    PIDS+=("$!")
+fi
+
 wait "$COMP_PID"

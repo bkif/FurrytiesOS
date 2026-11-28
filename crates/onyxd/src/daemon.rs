@@ -1,0 +1,436 @@
+//! Core `onyxd` daemon runtime wiring `DaemonConfig` hot-reload, structured
+//! `IpcRouter`, multi-rate telemetry loops (1 Hz CPU/RAM/GPU, 2 Hz disk/net,
+//! 0.2 Hz thermals/battery), atomic profiles, and graceful SIGINT/SIGTERM cleanup.
+
+use crate::audio;
+use crate::config::{resolve_config_path, ConfigWatcher, DaemonConfig};
+use crate::dbus;
+use crate::profiles::{ProfileManager, SystemProfileExecutor};
+use crate::state::SharedDaemonState;
+use crate::telemetry::aggregator::{TelemetryAggregator, TelemetryAnomaly};
+use anyhow::Result;
+use onyx_ipc::protocol::{Event, Request, Response, WireFormat};
+use onyx_ipc::resolve_daemon_socket_path;
+use onyx_ipc::router::IpcRouter;
+use onyx_ipc::server::IpcServer;
+use onyx_ipc::types::{NotificationPayload, NotificationUrgency};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+use tracing::{error, info, warn};
+
+/// Runs the `onyxd` system daemon until `SIGINT` or `SIGTERM`.
+pub async fn run_daemon() -> Result<()> {
+    let config_path = resolve_config_path();
+    let mut watcher = ConfigWatcher::new(&config_path);
+    let initial_cfg = watcher.current().clone();
+    let socket_path = resolve_daemon_socket_path();
+
+    info!(
+        path = %socket_path.display(),
+        config = %config_path.display(),
+        "starting onyxd"
+    );
+
+    let wire_format = if initial_cfg.enable_bincode_wire {
+        WireFormat::Bincode
+    } else {
+        WireFormat::Json
+    };
+
+    let server = Arc::new(IpcServer::new(&socket_path, wire_format));
+    let shared = SharedDaemonState::with_config(server.event_sender(), initial_cfg.clone());
+    let profile_mgr = Arc::new(Mutex::new(ProfileManager::new(Box::new(
+        if initial_cfg.best_effort_profiles {
+            SystemProfileExecutor::best_effort()
+        } else {
+            SystemProfileExecutor::strict()
+        },
+    ))));
+
+    hydrate_initial_state(&shared, &initial_cfg).await;
+
+    // Multi-rate telemetry polling tasks
+    spawn_telemetry_loops(shared.clone(), initial_cfg.clone());
+
+    // Periodic config hot-reload watcher (every 2 seconds)
+    let cfg_state = shared.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if let Some(reloaded) = watcher.poll_reload() {
+                info!("hot-reloaded onyxd configuration");
+                cfg_state.inner.write().await.config = reloaded;
+            }
+        }
+    });
+
+    // Graceful shutdown on SIGINT and SIGTERM
+    spawn_shutdown_signals(Arc::clone(&server));
+
+    let handler_state = shared.clone();
+    let handler_profiles = Arc::clone(&profile_mgr);
+    let raw_handler = Arc::new(move |req: Request| {
+        let st = handler_state.clone();
+        let pm = Arc::clone(&handler_profiles);
+        async move { handle_request(st, pm, req).await }
+    });
+    let router = Arc::new(IpcRouter::new(raw_handler));
+
+    if let Err(err) = server.run(router).await {
+        error!(?err, "onyxd IPC server exited with error");
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+async fn hydrate_initial_state(shared: &SharedDaemonState, cfg: &DaemonConfig) {
+    let audio_state = audio::query_audio_state();
+    let topo = audio::pipewire::query_topology();
+    let network_state = if cfg.enable_dbus {
+        dbus::network_manager::query_network_state().await
+    } else {
+        Default::default()
+    };
+    let bt_state = if cfg.enable_dbus {
+        dbus::bluez::query_bluetooth_state().await
+    } else {
+        Default::default()
+    };
+
+    let mut guard = shared.inner.write().await;
+    guard.audio = audio_state;
+    guard.mixer.apply_topology(topo);
+    guard.network = network_state;
+    guard.bluetooth = bt_state;
+}
+
+fn spawn_telemetry_loops(shared: SharedDaemonState, cfg: DaemonConfig) {
+    let agg = Arc::new(Mutex::new(TelemetryAggregator::new(
+        cfg.enable_nvidia,
+        cfg.thermal_throttle_c,
+    )));
+
+    // 1 Hz fast loop: CPU, memory, GPU + anomaly checks
+    let fast_state = shared.clone();
+    let fast_agg = Arc::clone(&agg);
+    let fast_ms = cfg.telemetry_interval_ms;
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(fast_ms));
+        loop {
+            interval.tick().await;
+            let (metrics, anomalies) = {
+                let mut a = fast_agg.lock().await;
+                let m = a.sample_fast();
+                let an = a.detect_anomalies(&m);
+                (m, an)
+            };
+            {
+                let mut guard = fast_state.inner.write().await;
+                guard.metrics = metrics.clone();
+            }
+            fast_state.broadcast(Event::MetricsTick(metrics));
+            for anomaly in anomalies {
+                emit_anomaly_notification(&fast_state, anomaly).await;
+            }
+        }
+    });
+
+    // 2 Hz medium loop: per-disk IOPS & network throughput
+    let io_state = shared.clone();
+    let io_agg = Arc::clone(&agg);
+    let io_ms = cfg.io_interval_ms;
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(io_ms));
+        loop {
+            interval.tick().await;
+            let (disk_report, net_list) = {
+                let mut a = io_agg.lock().await;
+                a.sample_io()
+            };
+            {
+                let mut guard = io_state.inner.write().await;
+                guard.disks = disk_report.clone();
+                if let Some(primary) = net_list.iter().find(|n| n.oper_up).or_else(|| net_list.first()) {
+                    guard.network.interface = Some(primary.interface.clone());
+                    guard.network.rx_bytes_s = primary.rx_bytes_s;
+                    guard.network.tx_bytes_s = primary.tx_bytes_s;
+                }
+            }
+            io_state.broadcast(Event::DiskUpdated(disk_report));
+        }
+    });
+
+    // 0.2 Hz slow loop: thermals, hwmon fans, battery
+    let slow_state = shared;
+    let slow_agg = agg;
+    let slow_ms = cfg.slow_interval_ms;
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(slow_ms));
+        loop {
+            interval.tick().await;
+            let (thermals, battery) = {
+                let mut a = slow_agg.lock().await;
+                a.sample_slow()
+            };
+            {
+                let mut guard = slow_state.inner.write().await;
+                guard.thermals = thermals.clone();
+                guard.battery = battery.clone();
+            }
+            slow_state.broadcast(Event::ThermalUpdated(thermals));
+            slow_state.broadcast(Event::BatteryUpdated(battery));
+        }
+    });
+}
+
+async fn emit_anomaly_notification(state: &SharedDaemonState, anomaly: TelemetryAnomaly) {
+    let (title, body) = match anomaly {
+        TelemetryAnomaly::ThermalThrottle { highest_temp_c } => (
+            "Thermal Throttling Detected",
+            format!("Sensor temperature reached {highest_temp_c:.1}°C"),
+        ),
+        TelemetryAnomaly::MemoryPressure { avg10 } => (
+            "High Memory Pressure",
+            format!("Linux PSI memory stall avg10={avg10:.1}%"),
+        ),
+        TelemetryAnomaly::GpuVramCritical { used_mib, total_mib } => (
+            "GPU VRAM Near Capacity",
+            format!("{used_mib} / {total_mib} MiB allocated"),
+        ),
+        TelemetryAnomaly::LowBattery { capacity_percent } => (
+            "Battery Critically Low",
+            format!("Remaining charge: {capacity_percent:.0}%"),
+        ),
+    };
+    let mut payload = NotificationPayload::new("onyxd", title, body);
+    payload.urgency = NotificationUrgency::Critical;
+    state.inner.write().await.push_notification(payload.clone());
+    state.broadcast(Event::NotificationAdded(payload));
+}
+
+#[cfg(unix)]
+fn spawn_shutdown_signals(server: Arc<IpcServer>) {
+    tokio::spawn(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = match signal(SignalKind::terminate()) {
+            Ok(s) => Some(s),
+            Err(err) => {
+                warn!(?err, "failed to install SIGTERM handler");
+                None
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                info!("received SIGINT; shutting down onyxd");
+            }
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                info!("received SIGTERM; shutting down onyxd");
+            }
+        }
+        server.shutdown();
+    });
+}
+
+#[cfg(not(unix))]
+fn spawn_shutdown_signals(server: Arc<IpcServer>) {
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        server.shutdown();
+    });
+}
+
+/// Dispatches a single IPC [`Request`] against `SharedDaemonState` and `ProfileManager`.
+pub async fn handle_request(
+    state: SharedDaemonState,
+    profile_mgr: Arc<Mutex<ProfileManager>>,
+    req: Request,
+) -> Response {
+    match req {
+        Request::Ping => {
+            let uptime = state.inner.read().await.started_at.elapsed().as_secs();
+            Response::Pong {
+                uptime_secs: uptime,
+            }
+        }
+        Request::Heartbeat { client_timestamp_ms } => Response::HeartbeatAck {
+            client_timestamp_ms,
+            server_timestamp_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
+        },
+        Request::Subscribe => Response::Subscribed,
+        Request::SubscribeTopics(topics) | Request::UnsubscribeTopics(topics) => {
+            Response::SubscribedTopics(topics)
+        }
+        Request::GetStatus => Response::Status(Box::new(state.inner.read().await.snapshot())),
+        Request::GetWorkspaces => Response::Workspaces(state.inner.read().await.workspaces.clone()),
+        Request::GetOutputs => Response::Outputs(state.inner.read().await.outputs.clone()),
+        Request::GetThermalZones => Response::ThermalZones(state.inner.read().await.thermals.clone()),
+        Request::GetDiskMetrics => Response::DiskMetrics(state.inner.read().await.disks.clone()),
+        Request::GetBatteryMetrics => Response::BatteryMetrics(state.inner.read().await.battery.clone()),
+        Request::SetProfile(profile) => {
+            let report = profile_mgr.lock().await.apply_atomic(profile);
+            if report.committed {
+                state.inner.write().await.profile = profile;
+                state.broadcast(Event::ProfileChanged(profile));
+                Response::Ok
+            } else {
+                Response::Error(format!(
+                    "failed to apply profile '{profile}' (rolled back)"
+                ))
+            }
+        }
+        Request::ApplyTheme {
+            wallpaper,
+            seed_hex,
+            dark_mode,
+        } => {
+            let result = if let Some(ref wp) = wallpaper {
+                onyx_theme::theme_from_wallpaper(wp, dark_mode)
+            } else if let Some(ref hex) = seed_hex {
+                onyx_theme::theme_from_hex(hex, dark_mode)
+            } else {
+                onyx_theme::theme_from_hex("#6750A4", dark_mode)
+            };
+
+            match result {
+                Ok(tokens) => {
+                    state.inner.write().await.theme = tokens.clone();
+                    state.broadcast(Event::ThemeUpdated(Box::new(tokens.clone())));
+                    Response::Theme(Box::new(tokens))
+                }
+                Err(err) => Response::Error(err.to_string()),
+            }
+        }
+        Request::SetGlassParams(update) => {
+            let updated_glass = {
+                let mut guard = state.inner.write().await;
+                update.apply_to(&mut guard.theme.glass);
+                guard.settings.glass = guard.theme.glass;
+                guard.theme.glass
+            };
+            state.broadcast(Event::GlassParamsUpdated(updated_glass));
+            Response::GlassParams(updated_glass)
+        }
+        Request::SetKeymap(spec) => {
+            {
+                let mut guard = state.inner.write().await;
+                guard.keymap = spec.clone();
+                guard.settings.keymap = spec.clone();
+            }
+            state.broadcast(Event::KeymapChanged(spec.clone()));
+            Response::Keymap(spec)
+        }
+        Request::SetWallpaper(path) => {
+            let dark_mode = state.inner.read().await.theme.dark_mode;
+            state.broadcast(Event::WallpaperChanged(path.clone()));
+            if let Ok(tokens) = onyx_theme::theme_from_wallpaper(&path, dark_mode) {
+                state.inner.write().await.theme = tokens.clone();
+                state.broadcast(Event::ThemeUpdated(Box::new(tokens)));
+            }
+            Response::Ok
+        }
+        Request::SetVolume {
+            target,
+            level,
+            muted,
+        } => {
+            let audio_state = audio::set_audio(target, level, muted);
+            state.inner.write().await.audio = audio_state.clone();
+            state.broadcast(Event::AudioChanged(audio_state.clone()));
+            Response::Audio(audio_state)
+        }
+        Request::SetBrightness { level } => {
+            let clamped = level.clamp(0.05, 1.0);
+            state.inner.write().await.brightness = clamped;
+            state.broadcast(Event::BrightnessChanged(clamped));
+            Response::Ok
+        }
+        Request::ConnectWifi { ssid, password } => {
+            match dbus::network_manager::connect_wifi(&ssid, password.as_deref()).await {
+                Ok(net) => {
+                    state.inner.write().await.network = net.clone();
+                    state.broadcast(Event::NetworkChanged(net.clone()));
+                    Response::Network(net)
+                }
+                Err(err) => Response::Error(err.to_string()),
+            }
+        }
+        Request::DisconnectWifi => match dbus::network_manager::disconnect_wifi().await {
+            Ok(net) => {
+                state.inner.write().await.network = net.clone();
+                state.broadcast(Event::NetworkChanged(net.clone()));
+                Response::Network(net)
+            }
+            Err(err) => Response::Error(err.to_string()),
+        },
+        Request::ScanWifi => {
+            let net = dbus::network_manager::query_network_state().await;
+            state.inner.write().await.network = net.clone();
+            state.broadcast(Event::NetworkChanged(net.clone()));
+            Response::Network(net)
+        }
+        Request::SetBluetoothPower { powered } => {
+            let bt = dbus::bluez::set_bluetooth_power(powered).await;
+            state.inner.write().await.bluetooth = bt.clone();
+            state.broadcast(Event::BluetoothChanged(bt.clone()));
+            Response::Bluetooth(bt)
+        }
+        Request::ConnectBluetooth { address } => {
+            match dbus::bluez::connect_device(&address).await {
+                Ok(bt) => {
+                    state.inner.write().await.bluetooth = bt.clone();
+                    state.broadcast(Event::BluetoothChanged(bt.clone()));
+                    Response::Bluetooth(bt)
+                }
+                Err(err) => Response::Error(err.to_string()),
+            }
+        }
+        Request::PushNotification(payload) => {
+            state.inner.write().await.push_notification(payload.clone());
+            state.broadcast(Event::NotificationAdded(payload));
+            Response::Ok
+        }
+        Request::DismissNotification { id } => {
+            if state.inner.write().await.dismiss_notification(id) {
+                state.broadcast(Event::NotificationDismissed(id));
+            }
+            Response::Ok
+        }
+        Request::PublishWorkspaces(workspaces) => {
+            state.inner.write().await.workspaces = workspaces.clone();
+            state.broadcast(Event::WorkspacesChanged(workspaces));
+            Response::Ok
+        }
+        Request::GetSettings => Response::Settings(Box::new(state.inner.read().await.settings.clone())),
+        Request::ApplySettings(patch) => {
+            let snap = state.inner.write().await.apply_settings_patch(patch);
+            state.broadcast(Event::SettingsChanged(Box::new(snap.clone())));
+            Response::Settings(Box::new(snap))
+        }
+        Request::PublishCodeDiagnostics(diag) => {
+            state.broadcast(Event::CodeDiagnosticsUpdated(diag));
+            Response::Ok
+        }
+        Request::CompositorCommand(_)
+        | Request::QueryPackages(_)
+        | Request::PlanPackageTransaction { .. }
+        | Request::AiPrompt(_)
+        | Request::AiCancel { .. }
+        | Request::AiListModels
+        | Request::CodeOpenFile(_) => Response::Ok,
+    }
+}
+
+/// Helper returning default config path for diagnostics/tests.
+pub fn default_config_path() -> PathBuf {
+    resolve_config_path()
+}

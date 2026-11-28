@@ -1,16 +1,15 @@
-//! `onyx-files` — Onyx OS native Liquid Glass file manager.
-
-mod fs_ops;
-mod git_status;
-mod preview;
-mod search;
-mod ui;
+//! `onyx-files` — Onyx OS native Liquid Glass file manager binary.
 
 use anyhow::Result;
+use onyx_files::bookmarks::BookmarkStore;
+use onyx_files::preview::load_preview;
+use onyx_files::tabs::FileTabManager;
+use onyx_files::ui::build_workspace_ui;
 use onyx_ipc::types::ThemeTokens;
 use onyx_ui::layout::compute_layout;
 use onyx_ui::math::Rect;
 use onyx_ui::renderer::pipeline::RenderBatch;
+use std::path::PathBuf;
 use tracing::info;
 
 #[tokio::main]
@@ -22,34 +21,34 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let start_dir = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"));
-    let entries = fs_ops::list_dir(&start_dir).await?;
-    let git_badges = git_status::scan_git_status(&start_dir);
+    let start_dir = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("/"));
+
+    let mut tabs = FileTabManager::new(start_dir.clone());
+    tabs.active_mut().refresh().await;
+    let bookmarks = BookmarkStore::discover();
+
+    let preview = if let Some(first) = tabs.active().focused_entry() {
+        Some(load_preview(&first.path, 32 * 1024).await)
+    } else {
+        None
+    };
+
     info!(
         dir = %start_dir.display(),
-        entries = entries.len(),
-        git_tracked = git_badges.len(),
+        entries = tabs.active().entries.len(),
+        mounts = bookmarks.mounts.len(),
         "onyx-files initialized"
     );
 
     let theme = ThemeTokens::default();
-    let tree = ui::build_files_ui(&start_dir, &entries, &theme);
-    let layout = compute_layout(&tree.to_layout_node(), Rect::new(0.0, 0.0, 1100.0, 720.0));
+    let tree = build_workspace_ui(&tabs, &bookmarks, preview.as_ref(), &theme);
+    let layout = compute_layout(&tree.to_layout_node(), Rect::new(0.0, 0.0, 1280.0, 760.0));
     let mut batch = RenderBatch::new();
     batch.emit_tree(&tree, &layout, &theme);
     info!(draw_commands = batch.commands.len(), "rendered initial frame");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn lists_temp_dir_and_searches() {
-        let dir = std::env::temp_dir();
-        let entries = fs_ops::list_dir(&dir).await.unwrap();
-        assert!(!entries.is_empty() || dir.exists());
-        let _ = search::fuzzy_find(&dir, "onyx", 5);
-    }
 }

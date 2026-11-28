@@ -1,0 +1,9 @@
+//! `onyx-files` — Onyx OS native Liquid Glass file manager library.
+
+pub mod bookmarks;
+pub mod fs_ops;
+pub mod git_status;
+pub mod preview;
+pub mod search;
+pub mod tabs;
+pub mod ui;

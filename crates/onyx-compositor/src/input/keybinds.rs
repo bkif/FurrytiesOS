@@ -9,6 +9,7 @@ pub struct XkbConfig {
     pub model: String,
     pub layout: String,
     pub variant: String,
+    pub options: Vec<String>,
 }
 
 impl Default for XkbConfig {
@@ -18,6 +19,7 @@ impl Default for XkbConfig {
             model: "pc105".into(),
             layout: "ch".into(),
             variant: "fr".into(),
+            options: vec!["caps:escape".into()],
         }
     }
 }

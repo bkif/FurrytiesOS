@@ -18,10 +18,9 @@ release:
 
 lint:
 	$(CARGO) clippy --workspace --all-targets
-	bash -n scripts/run-qemu.sh
-	bash -n $(PROFILE_DIR)/profiledef.sh
+	bash -n scripts/*.sh $(PROFILE_DIR)/profiledef.sh $(PROFILE_DIR)/airootfs/usr/local/bin/onyx-session
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck scripts/run-qemu.sh $(PROFILE_DIR)/profiledef.sh; \
+		shellcheck scripts/*.sh $(PROFILE_DIR)/profiledef.sh $(PROFILE_DIR)/airootfs/usr/local/bin/onyx-session; \
 	else \
 		echo "shellcheck not installed; skipping shellcheck"; \
 	fi
@@ -36,6 +35,10 @@ iso: release
 	cp target/release/onyx-files $(PROFILE_DIR)/airootfs/usr/local/bin/
 	cp target/release/onyx-monitor $(PROFILE_DIR)/airootfs/usr/local/bin/
 	cp target/release/onyx-setup $(PROFILE_DIR)/airootfs/usr/local/bin/
+	cp target/release/onyx-code $(PROFILE_DIR)/airootfs/usr/local/bin/
+	cp target/release/onyx-pkg $(PROFILE_DIR)/airootfs/usr/local/bin/
+	cp target/release/onyx-settings $(PROFILE_DIR)/airootfs/usr/local/bin/
+	cp target/release/onyx-ai $(PROFILE_DIR)/airootfs/usr/local/bin/
 	sudo mkarchiso -v -w $(WORK_DIR) -o $(OUT_DIR) $(PROFILE_DIR)
 
 qemu:

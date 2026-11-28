@@ -2,6 +2,11 @@
 //! states (`Default`, `Hover`, `FocusVisible`, `Active`, `Disabled`) and spring physics.
 
 pub mod button;
+pub mod chart;
+pub mod color_picker;
+pub mod command_palette;
+pub mod context_menu;
+pub mod data_table;
 pub mod glass_panel;
 pub mod label;
 pub mod modal;
@@ -9,8 +14,12 @@ pub mod progress;
 pub mod scroll_view;
 pub mod slider;
 pub mod sparkline;
+pub mod tabs;
 pub mod text_input;
+pub mod toast;
 pub mod toggle;
+pub mod tooltip;
+pub mod tree_view;
 
 use crate::math::{ColorRGBA, Rect};
 use crate::renderer::batch::GpuDrawBatch;

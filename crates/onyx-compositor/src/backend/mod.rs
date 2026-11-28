@@ -1,6 +1,9 @@
-//! Display and input backends (DRM/KMS hardware + Winit nested window).
+//! Display and input backends (DRM/KMS hardware, Winit nested window, Headless CI,
+//! and multi-monitor `OutputManager`).
 
 pub mod drm;
+pub mod headless;
+pub mod output_manager;
 pub mod winit;
 
 /// Selected compositor backend mode.
@@ -8,6 +11,7 @@ pub mod winit;
 pub enum BackendKind {
     Drm,
     Winit,
+    Headless,
 }
 
 /// Output geometry and refresh metadata.

@@ -1,12 +1,20 @@
 [Unit]
-Description=Onyx OS Hardware Telemetry & System Daemon
-After=network.target dbus.service
+Description=Onyx OS System Telemetry, Hardware & IPC Daemon
+After=systemd-udevd.service NetworkManager.service dbus.service
+Wants=NetworkManager.service bluetooth.service
 
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/onyxd
-Restart=always
-RestartSec=2
+Restart=on-failure
+RestartSec=2s
+Environment=RUST_LOG=onyxd=info
+RuntimeDirectory=onyx
+RuntimeDirectoryMode=0755
+CapabilityBoundingSet=CAP_SYS_NICE CAP_SYS_ADMIN CAP_NET_ADMIN
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/run/onyx /sys/class/backlight /sys/devices/system/cpu
 
 [Install]
 WantedBy=multi-user.target

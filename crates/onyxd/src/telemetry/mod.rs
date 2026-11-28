@@ -1,5 +1,8 @@
-//! Hardware telemetry collectors for CPU, memory/disk, and GPU.
+//! Hardware telemetry collectors for CPU, memory/PSI, disk IOPS, network,
+//! NVIDIA/DRM GPU, thermal/hwmon fans, battery, and multi-rate aggregation.
 
+pub mod aggregator;
+pub mod battery;
 pub mod cpu;
 pub mod disk;
 pub mod gpu;
@@ -7,37 +10,27 @@ pub mod memory;
 pub mod network;
 pub mod thermals;
 
-use crate::telemetry::cpu::CpuSampler;
-use crate::telemetry::gpu::GpuSampler;
-use crate::telemetry::memory::MemorySampler;
-use chrono::Utc;
+use crate::telemetry::aggregator::TelemetryAggregator;
 use onyx_ipc::types::HardwareMetrics;
 
-/// Aggregates all hardware samplers into a single periodic poller.
+/// Backwards-compatible wrapper around [`TelemetryAggregator`] for 1 Hz sampling.
 pub struct TelemetryCollector {
-    cpu: CpuSampler,
-    memory: MemorySampler,
-    gpu: GpuSampler,
+    aggregator: TelemetryAggregator,
 }
 
 impl TelemetryCollector {
     pub fn new() -> Self {
         Self {
-            cpu: CpuSampler::new(),
-            memory: MemorySampler::new(),
-            gpu: GpuSampler::new(),
+            aggregator: TelemetryAggregator::default(),
         }
     }
 
     pub fn sample(&mut self) -> HardwareMetrics {
-        let uptime_secs = read_uptime_secs().unwrap_or(0);
-        HardwareMetrics {
-            timestamp: Utc::now(),
-            cpu: self.cpu.sample(),
-            memory: self.memory.sample(),
-            gpu: self.gpu.sample(),
-            uptime_secs,
-        }
+        self.aggregator.sample_fast()
+    }
+
+    pub fn aggregator_mut(&mut self) -> &mut TelemetryAggregator {
+        &mut self.aggregator
     }
 }
 
@@ -45,10 +38,4 @@ impl Default for TelemetryCollector {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn read_uptime_secs() -> Option<u64> {
-    let raw = std::fs::read_to_string("/proc/uptime").ok()?;
-    let first = raw.split_whitespace().next()?;
-    first.parse::<f64>().ok().map(|v| v as u64)
 }

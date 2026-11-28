@@ -1,21 +1,25 @@
 //! Onyx OS Matugen HCT Color Engine & Liquid Glass Theme Generator.
 //!
-//! Extracts perceptual seed colors from wallpapers using Wu 3D color-space
-//! quantization, converts through CIE XYZ / Lab / CAM16-HCT, generates full
-//! 13-tone Material/Matugen palettes for Dark and Light modes, derives
-//! `LiquidGlassUniforms`, and exports JSON, CSS, and ANSI 16/256 tables.
+//! Provides exact CIE 1931 XYZ, CIE L*a*b*, Oklab, CIEDE2000, CIE CAM16, and
+//! gamut-solving HCT color science; Xiaolin Wu 3D variance quantization paired
+//! with weighted Lab K-Means (`QuantizerWsmeans`) and hue-excitement seed
+//! scoring; 26-stop Material Design 3 tonal palettes across 7 dynamic scheme
+//! variants with WCAG 2.1 / APCA contrast enforcement; physically grounded
+//! Liquid Glass shader uniform presets; and 11-format theme exporters.
 
+pub mod color;
 pub mod color_space;
 pub mod export;
+pub mod glass;
 pub mod glass_uniforms;
 pub mod palette;
 pub mod quantize;
 
-use crate::color_space::{Hct, Srgb};
-use crate::glass_uniforms::compute_glass_uniforms;
-use crate::palette::ThemeScheme;
+use crate::color::{Hct, Srgb};
+use crate::glass::{compute_glass_uniforms, compute_glass_uniforms_with_preset, GlassPreset};
+use crate::palette::{ContrastLevel, SchemeConfig, SchemeVariant, ThemeScheme};
 use crate::quantize::{extract_seed_from_image, extract_seed_from_path};
-use onyx_ipc::types::ThemeTokens;
+use onyx_ipc::types::{LiquidGlassUniforms, ThemeTokens};
 use std::path::Path;
 use thiserror::Error;
 
@@ -44,6 +48,29 @@ pub fn theme_from_hex(seed_hex: &str, dark_mode: bool) -> Result<ThemeTokens> {
     Ok(scheme.to_ipc_tokens(None))
 }
 
+/// Builds a [`ThemeTokens`] bundle from a hex seed using an explicit [`SchemeVariant`],
+/// [`ContrastLevel`], and [`GlassPreset`].
+pub fn theme_from_hex_configured(
+    seed_hex: &str,
+    dark_mode: bool,
+    variant: SchemeVariant,
+    contrast: ContrastLevel,
+    preset: GlassPreset,
+) -> Result<ThemeTokens> {
+    let srgb = Srgb::from_hex(seed_hex)?;
+    let scheme = ThemeScheme::from_seed_with_config(
+        srgb,
+        SchemeConfig {
+            dark_mode,
+            variant,
+            contrast,
+        },
+    );
+    let mut tokens = scheme.to_ipc_tokens(None);
+    tokens.glass = compute_glass_uniforms_with_preset(&scheme, preset).base;
+    Ok(tokens)
+}
+
 /// Builds a complete [`ThemeTokens`] bundle by extracting the dominant perceptual
 /// seed color from a wallpaper image on disk.
 pub fn theme_from_wallpaper(path: &Path, dark_mode: bool) -> Result<ThemeTokens> {
@@ -53,25 +80,19 @@ pub fn theme_from_wallpaper(path: &Path, dark_mode: bool) -> Result<ThemeTokens>
 }
 
 /// Builds a complete [`ThemeTokens`] bundle from an in-memory decoded image.
-pub fn theme_from_dynamic_image(
-    img: &image::DynamicImage,
-    dark_mode: bool,
-) -> ThemeTokens {
+pub fn theme_from_dynamic_image(img: &image::DynamicImage, dark_mode: bool) -> ThemeTokens {
     let seed = extract_seed_from_image(img);
     let scheme = ThemeScheme::from_seed(seed, dark_mode);
     scheme.to_ipc_tokens(None)
 }
 
-/// Convenience helper returning the HCT representation of a hex color.
+/// Convenience helper returning the exact CAM16-HCT representation of a hex color.
 pub fn hex_to_hct(hex: &str) -> Result<Hct> {
     Ok(Hct::from_srgb(Srgb::from_hex(hex)?))
 }
 
-/// Convenience helper computing [`onyx_ipc::types::LiquidGlassUniforms`] directly from a hex seed.
-pub fn glass_uniforms_from_hex(
-    seed_hex: &str,
-    dark_mode: bool,
-) -> Result<onyx_ipc::types::LiquidGlassUniforms> {
+/// Convenience helper computing [`LiquidGlassUniforms`] directly from a hex seed.
+pub fn glass_uniforms_from_hex(seed_hex: &str, dark_mode: bool) -> Result<LiquidGlassUniforms> {
     let srgb = Srgb::from_hex(seed_hex)?;
     let scheme = ThemeScheme::from_seed(srgb, dark_mode);
     Ok(compute_glass_uniforms(&scheme))

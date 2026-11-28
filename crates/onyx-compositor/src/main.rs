@@ -1,19 +1,13 @@
 //! `onyx-compositor` — Onyx OS Wayland compositor with Liquid Glass rendering.
 
-mod backend;
-mod input;
-mod ipc_bridge;
-mod layout;
-mod render;
-mod state;
-mod wayland;
-
-use crate::backend::drm::DrmBackend;
-use crate::backend::winit::WinitBackend;
-use crate::backend::BackendKind;
-use crate::state::OnyxCompositorState;
 use anyhow::Result;
 use clap::Parser;
+use onyx_compositor::backend::drm::DrmBackend;
+use onyx_compositor::backend::headless::HeadlessBackend;
+use onyx_compositor::backend::winit::WinitBackend;
+use onyx_compositor::backend::BackendKind;
+use onyx_compositor::ipc_bridge;
+use onyx_compositor::state::OnyxCompositorState;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -26,11 +20,15 @@ struct Args {
     #[arg(long)]
     winit: bool,
 
-    /// Initial output width in logical pixels (Winit mode).
+    /// Run headless virtual framebuffer backend (CI / remote virtual display).
+    #[arg(long)]
+    headless: bool,
+
+    /// Initial output width in logical pixels (Winit/Headless mode).
     #[arg(long, default_value_t = 1920)]
     width: u32,
 
-    /// Initial output height in logical pixels (Winit mode).
+    /// Initial output height in logical pixels (Winit/Headless mode).
     #[arg(long, default_value_t = 1080)]
     height: u32,
 }
@@ -45,11 +43,13 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
-    let use_winit = args.winit
+    let (kind, output) = if args.headless {
+        let h = HeadlessBackend::new("HEADLESS-1", args.width, args.height, 60_000);
+        (BackendKind::Headless, h.output)
+    } else if args.winit
         || std::env::var("DISPLAY").is_ok()
-        || std::env::var("WAYLAND_DISPLAY").is_ok();
-
-    let (kind, output) = if use_winit {
+        || std::env::var("WAYLAND_DISPLAY").is_ok()
+    {
         let w = WinitBackend::new(args.width, args.height);
         (BackendKind::Winit, w.output)
     } else {
@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
     let state = Arc::new(RwLock::new(OnyxCompositorState::new(kind, output)));
     state.write().await.xwayland.mark_ready();
 
-    // 60 Hz animation ticker for spring-interpolated window geometry
+    // 60 Hz animation ticker for spring-interpolated window geometry & transitions
     let anim_state = Arc::clone(&state);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(16));

@@ -12,13 +12,16 @@ members = [
     "crates/onyx-files",
     "crates/onyx-monitor",
     "crates/onyx-setup",
+    "crates/onyx-code",
+    "crates/onyx-pkg",
+    "crates/onyx-settings",
+    "crates/onyx-ai",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "LicenseRef-Onyx-OS-Proprietary"
-authors = ["Onyx OS Team"]
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }

@@ -2,18 +2,26 @@
 //!
 //! Provides a versioned, length-prefixed framing protocol over Unix domain
 //! sockets (`/run/onyxd.sock` and `$XDG_RUNTIME_DIR/onyx.sock`) supporting both
-//! JSON and Bincode wire encodings, async multi-client servers, and
-//! auto-reconnecting clients with broadcast event subscriptions.
+//! JSON and Bincode wire encodings, optional CRC32 integrity verification,
+//! fast LZ-RLE payload compression, incremental zero-copy streaming decoding,
+//! per-peer `SO_PEERCRED` authorization, token-bucket rate limiting, and
+//! auto-reconnecting pipelined clients with topic-filtered event subscriptions.
 
+pub mod app_types;
+pub mod batch;
 pub mod client;
 pub mod codec;
 pub mod compositor_types;
 pub mod metrics_types;
+pub mod peer;
 pub mod protocol;
+pub mod rate_limit;
+pub mod reconnect;
 pub mod router;
 pub mod server;
 pub mod subscription;
 pub mod theme_types;
+pub mod transport;
 pub mod types;
 
 use std::path::PathBuf;
@@ -55,6 +63,15 @@ pub enum IpcError {
     #[error("unsupported protocol version {found} (expected {expected})")]
     UnsupportedVersion { found: u16, expected: u16 },
 
+    #[error("CRC32 checksum mismatch (expected 0x{expected:08x}, computed 0x{actual:08x})")]
+    ChecksumMismatch { expected: u32, actual: u32 },
+
+    #[error("payload compression/decompression failed: {0}")]
+    CompressionError(String),
+
+    #[error("corrupted wire frame: {0}")]
+    FrameCorrupted(String),
+
     #[error("remote server returned error: {0}")]
     RemoteError(String),
 
@@ -66,6 +83,15 @@ pub enum IpcError {
 
     #[error("channel closed")]
     ChannelClosed,
+
+    #[error("client exceeded IPC rate limit; retry after {retry_after_ms} ms")]
+    RateLimited { retry_after_ms: u64 },
+
+    #[error("peer uid {uid} is not authorized for operation '{method}'")]
+    UnauthorizedPeer { uid: u32, method: String },
+
+    #[error("server is shutting down and draining active connections")]
+    ShutdownInProgress,
 }
 
 /// Result alias for `onyx-ipc`.

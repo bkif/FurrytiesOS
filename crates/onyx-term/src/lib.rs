@@ -1,0 +1,9 @@
+//! `onyx-term` — Onyx OS GPU-accelerated VT100/VT220/xterm terminal emulator library.
+
+pub mod ansi;
+pub mod config;
+pub mod gpu_render;
+pub mod grid;
+pub mod pty;
+pub mod splits;
+pub mod tabs;

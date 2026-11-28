@@ -1,0 +1,129 @@
+//! Integration tests for `onyx-ctl`: CLI grammar, formatters, ANSI swatches,
+//! offline theme preview, doctor checks, completions, and live IPC roundtrips.
+
+use clap::Parser;
+use onyx_ctl::cli::{Cli, Command, ShellKind};
+use onyx_ctl::commands::apps::parse_setting_value;
+use onyx_ctl::commands::execute;
+use onyx_ctl::commands::system::generate_completions;
+use onyx_ctl::format::colors::{parse_hex_rgb, ColorConfig};
+use onyx_ctl::format::table::{render_grid_table, render_kv_table, render_sparkline, visible_width};
+use onyx_ipc::app_types::SettingValue;
+use onyx_ipc::protocol::{Request, Response};
+use onyx_ipc::server::IpcServer;
+use onyx_ipc::types::{PerformanceProfile, SystemStatus};
+use std::sync::Arc;
+
+#[test]
+fn cli_parses_all_major_subcommands() {
+    let c1 = Cli::try_parse_from(["onyx-ctl", "mode", "gaming"]).unwrap();
+    assert!(matches!(
+        c1.command,
+        Command::Mode {
+            profile: PerformanceProfile::Gaming
+        }
+    ));
+
+    let c2 = Cli::try_parse_from([
+        "onyx-ctl", "--json", "glass", "--blur-radius", "24", "--tint-alpha", "0.72",
+    ])
+    .unwrap();
+    assert!(c2.json);
+    assert!(matches!(c2.command, Command::Glass { blur_radius: Some(24.0), .. }));
+
+    let c3 = Cli::try_parse_from(["onyx-ctl", "pkg", "query", "mesa", "--aur"]).unwrap();
+    assert!(matches!(c3.command, Command::Pkg { .. }));
+
+    let c4 = Cli::try_parse_from(["onyx-ctl", "ai", "ask", "check thermals"]).unwrap();
+    assert!(matches!(c4.command, Command::Ai { .. }));
+
+    assert_eq!(parse_setting_value("true"), SettingValue::Bool(true));
+    assert_eq!(parse_setting_value("42"), SettingValue::Int(42));
+    assert_eq!(parse_setting_value("1.48"), SettingValue::Float(1.48));
+    assert_eq!(parse_setting_value("ch-fr"), SettingValue::Text("ch-fr".into()));
+}
+
+#[test]
+fn formatters_colors_tables_and_completions() {
+    assert_eq!(parse_hex_rgb("#D0BCFF"), Some((0xD0, 0xBC, 0xFF)));
+    let cc = ColorConfig::enabled();
+    let sw = cc.swatch("#81C995");
+    assert!(sw.contains("#81C995"));
+    assert_eq!(visible_width(&cc.bold("Onyx")), 4);
+    assert_eq!(render_sparkline(&[0.0, 0.5, 1.0]), "▁▅█");
+
+    let kv = render_kv_table("Status", &[("Profile", cc.bold("dev-ai"))]);
+    assert!(kv.contains("Status") && kv.contains("dev-ai"));
+
+    let grid = render_grid_table(
+        &["ID", "Name"],
+        &[vec!["1".into(), "Main".into()], vec!["2".into(), "Code".into()]],
+    );
+    assert!(grid.contains("Main") && grid.contains("Code"));
+
+    assert!(generate_completions(ShellKind::Bash).contains("complete -F"));
+    assert!(generate_completions(ShellKind::Zsh).contains("#compdef onyx-ctl"));
+    assert!(generate_completions(ShellKind::Fish).contains("complete -c onyx-ctl"));
+}
+
+#[tokio::test]
+async fn live_ipc_roundtrip_status_theme_info_and_doctor() {
+    let dir = std::env::temp_dir().join(format!("onyx-ctl-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("onyxd.sock");
+
+    let server = IpcServer::new(&sock, onyx_ipc::protocol::WireFormat::Json);
+    let server_handle = tokio::spawn(async move {
+        let _ = server
+            .run(Arc::new(|req| async move {
+                match req {
+                    Request::Ping => Response::Pong { uptime_secs: 99 },
+                    Request::GetStatus => Response::Status(Box::new(SystemStatus::default())),
+                    Request::SetProfile(_) => Response::Ok,
+                    _ => Response::Ok,
+                }
+            }))
+            .await;
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let cli_status = Cli::try_parse_from([
+        "onyx-ctl",
+        "--socket",
+        sock.to_str().unwrap(),
+        "--no-color",
+        "status",
+    ])
+    .unwrap();
+    let out_status = execute(cli_status).await.unwrap();
+    assert!(out_status.contains("Onyx OS System Status"));
+
+    let cli_doctor = Cli::try_parse_from([
+        "onyx-ctl",
+        "--socket",
+        sock.to_str().unwrap(),
+        "--json",
+        "doctor",
+    ])
+    .unwrap();
+    let out_doctor = execute(cli_doctor).await.unwrap();
+    assert!(out_doctor.contains("onyxd IPC") && out_doctor.contains("uptime 99s"));
+
+    let cli_theme_offline = Cli::try_parse_from([
+        "onyx-ctl",
+        "--socket",
+        dir.join("missing.sock").to_str().unwrap(),
+        "--no-color",
+        "theme",
+        "--seed",
+        "#6750A4",
+        "--swatches",
+    ])
+    .unwrap();
+    let out_theme = execute(cli_theme_offline).await.unwrap();
+    assert!(out_theme.contains("Onyx OS Matugen HCT Palette"));
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
