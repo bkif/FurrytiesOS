@@ -26,20 +26,14 @@ lint:
 	fi
 
 iso: release
-	@mkdir -p $(PROFILE_DIR)/airootfs/usr/local/bin
-	cp target/release/onyxd $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-ctl $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-compositor $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-shell $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-term $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-files $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-monitor $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-setup $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-code $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-pkg $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-settings $(PROFILE_DIR)/airootfs/usr/local/bin/
-	cp target/release/onyx-ai $(PROFILE_DIR)/airootfs/usr/local/bin/
+	@mkdir -p $(PROFILE_DIR)/airootfs/usr/local/bin $(OUT_DIR)
+	@for bin in onyxd onyx-ctl onyx-compositor onyx-shell onyx-term onyx-files onyx-monitor onyx-setup onyx-code onyx-pkg onyx-settings onyx-ai; do \
+		install -Dm755 "target/release/$$bin" "$(PROFILE_DIR)/airootfs/usr/local/bin/$$bin"; \
+		strip --strip-unneeded "$(PROFILE_DIR)/airootfs/usr/local/bin/$$bin" 2>/dev/null || true; \
+	done
+	chmod 755 $(PROFILE_DIR)/airootfs/usr/local/bin/onyx-session
 	sudo mkarchiso -v -w $(WORK_DIR) -o $(OUT_DIR) $(PROFILE_DIR)
+	@(cd $(OUT_DIR) && for f in *.iso; do [ -f "$$f" ] && sha256sum "$$f" > "$$f.sha256"; done)
 
 qemu:
 	./scripts/run-qemu.sh $(OUT_DIR)/$(ISO_NAME)
