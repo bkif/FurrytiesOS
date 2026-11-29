@@ -171,6 +171,11 @@ export const FilesApp: React.FC<FilesAppProps> = ({
                       playsInline
                       preload="auto"
                       disablePictureInPicture
+                      onLoadedData={(e) => {
+                        e.currentTarget.defaultMuted = true;
+                        e.currentTarget.muted = true;
+                        e.currentTarget.play().catch(() => {});
+                      }}
                       onError={() => setFailedVideoUrl(previewWallpaper.assetUrl)}
                       className="w-full h-full object-cover"
                     />

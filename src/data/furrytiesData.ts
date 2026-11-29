@@ -4,8 +4,7 @@ import midnightWallpaper from '../assets/images/furryties_01_1795959497198.jpg';
 import autumnWallpaper from '../assets/images/furryties_02_1795959498459.jpg';
 import type { VirtualFileEntry, WallpaperItem } from '../types/os';
 
-const DEFAULT_LIVE_VIDEO_URL =
-  '/assets/aistudio/6yGywtKsMolp274_dont_mind_it_2_173332_6c185eb9.mp4';
+const DEFAULT_LIVE_VIDEO_URL = '/assets/wallpapers/default-preview.mp4';
 
 export const BUNDLED_WALLPAPERS: WallpaperItem[] = [
   {

@@ -150,18 +150,46 @@ export function App() {
   useEffect(() => {
     const el = videoRef.current;
     if (!el || activeWallpaper.kind !== 'video' || videoFailed) return;
+
+    let interactionListenerAttached = false;
+    const ensureMutedAndPlay = () => {
+      el.defaultMuted = true;
+      el.muted = true;
+      el.playsInline = true;
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          if (!interactionListenerAttached && !effectiveVideoPaused) {
+            interactionListenerAttached = true;
+            window.addEventListener('pointerdown', resumeOnInteract, { once: true });
+          }
+        });
+      }
+    };
+
+    const resumeOnInteract = () => {
+      interactionListenerAttached = false;
+      if (!effectiveVideoPaused && !document.hidden) {
+        ensureMutedAndPlay();
+      }
+    };
+
     const syncPlayback = () => {
       if (effectiveVideoPaused || document.hidden) {
         el.pause();
       } else {
-        el.play().catch(() => {
-          // Ignore autoplay promise rejection if browser defers playback until interaction
-        });
+        ensureMutedAndPlay();
       }
     };
+
     syncPlayback();
     document.addEventListener('visibilitychange', syncPlayback);
-    return () => document.removeEventListener('visibilitychange', syncPlayback);
+    return () => {
+      document.removeEventListener('visibilitychange', syncPlayback);
+      if (interactionListenerAttached) {
+        window.removeEventListener('pointerdown', resumeOnInteract);
+      }
+    };
   }, [effectiveVideoPaused, activeWallpaper, videoFailed]);
 
   const pushNotification = useCallback((title: string, body: string) => {
@@ -280,8 +308,17 @@ export function App() {
               playsInline
               preload="auto"
               disablePictureInPicture
+              onLoadedData={(e) => {
+                if (!effectiveVideoPaused) {
+                  e.currentTarget.defaultMuted = true;
+                  e.currentTarget.muted = true;
+                  e.currentTarget.play().catch(() => {});
+                }
+              }}
               onCanPlay={(e) => {
                 if (!effectiveVideoPaused) {
+                  e.currentTarget.defaultMuted = true;
+                  e.currentTarget.muted = true;
                   e.currentTarget.play().catch(() => {});
                 }
               }}
