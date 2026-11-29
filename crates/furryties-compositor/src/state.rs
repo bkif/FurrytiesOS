@@ -316,9 +316,43 @@ impl FurrytiesCompositorState {
         self.wallpaper_pass.set_occluded(occluded);
     }
 
-    pub fn step_animations(&mut self, dt: f32) {
+    /// Returns true if a newly decoded video frame or surface damage requires redrawing.
+    pub fn needs_redraw(&self) -> bool {
+        self.damage.has_damage() || self.wallpaper_pass.video_engine.has_pending_redraw()
+    }
+
+    /// Resizes the primary output and propagates new aspect-fill UV crop & blur pyramid sizing.
+    pub fn resize_output(&mut self, width: u32, height: u32) {
+        let w = width.max(64);
+        let h = height.max(64);
+        self.output.width = w;
+        self.output.height = h;
+        if let Some(out) = self.outputs.find_by_name_mut(&self.output.name) {
+            out.mode.width = w;
+            out.mode.height = h;
+        }
+        self.wallpaper_pass.resize(w, h);
+        self.glass_pass.resize(w, h);
+        self.damage.resize(w, h);
+        self.retile_workspace(self.active_workspace);
+    }
+
+    /// Unlocks the session and resumes live video wallpaper playback if not otherwise occluded.
+    pub fn unlock_session(&mut self, client_pid: u32) -> Result<(), String> {
+        self.session_lock.unlock(client_pid)?;
+        self.locked = false;
+        self.sync_wallpaper_occlusion();
+        self.damage.mark_full_damage();
+        Ok(())
+    }
+
+    /// Steps animations and polls any newly decoded RGBA video frame, returning `true`
+    /// when a compositor frame redraw should be scheduled.
+    pub fn step_animations(&mut self, dt: f32) -> bool {
+        let mut redraw = false;
         if self.wallpaper_pass.poll_video_frame() {
             self.damage.mark_full_damage();
+            redraw = true;
         }
         for win in &mut self.windows {
             let before = win.geometry.current();
@@ -329,9 +363,11 @@ impl FurrytiesCompositorState {
                 || (before.height - after.height).abs() > 0.25
             {
                 self.damage.add_glass_damage(after, self.theme.glass.blur_radius);
+                redraw = true;
             }
         }
         let _ = self.animator.step(dt);
+        redraw || self.damage.has_damage()
     }
 
     pub fn update_theme(&mut self, theme: ThemeTokens) {
@@ -478,6 +514,8 @@ impl FurrytiesCompositorState {
                 if let Some(win) = self.windows.iter().find(|w| w.id == window_id) {
                     self.active_workspace = win.workspace_id;
                     self.focused_window = Some(window_id);
+                    self.sync_wallpaper_occlusion();
+                    self.damage.mark_full_damage();
                 }
             }
             CompositorAction::FocusDirection(dir) => {
@@ -555,6 +593,7 @@ impl FurrytiesCompositorState {
                         self.focused_window = Some(wid);
                     }
                     self.retile_workspace(self.active_workspace);
+                    self.damage.mark_full_damage();
                 }
             }
             CompositorAction::ToggleOverview => {
@@ -562,6 +601,7 @@ impl FurrytiesCompositorState {
                 self.animator
                     .overview_zoom
                     .set_target(if self.overview_open { 1.0 } else { 0.0 });
+                self.damage.mark_full_damage();
             }
             CompositorAction::LockSession => {
                 self.locked = true;
@@ -575,11 +615,18 @@ impl FurrytiesCompositorState {
                 self.sync_wallpaper_occlusion();
                 self.damage.mark_full_damage();
             }
-            CompositorAction::ToggleLauncher => self.launcher_open = !self.launcher_open,
+            CompositorAction::ToggleLauncher => {
+                self.launcher_open = !self.launcher_open;
+                self.damage.mark_full_damage();
+            }
             CompositorAction::ToggleControlCenter => {
                 self.control_center_open = !self.control_center_open;
+                self.damage.mark_full_damage();
             }
-            CompositorAction::ToggleAiDrawer => self.ai_drawer_open = !self.ai_drawer_open,
+            CompositorAction::ToggleAiDrawer => {
+                self.ai_drawer_open = !self.ai_drawer_open;
+                self.damage.mark_full_damage();
+            }
             CompositorAction::SetOutputScale {
                 output,
                 scale_millis,
@@ -590,8 +637,10 @@ impl FurrytiesCompositorState {
                 }
                 if self.output.name == output {
                     self.output.scale = scale;
+                    self.wallpaper_pass.resize(self.output.width, self.output.height);
                 }
                 self.retile_workspace(self.active_workspace);
+                self.damage.mark_full_damage();
             }
             CompositorAction::PauseWallpaper => {
                 self.wallpaper_pass.pause_video();
@@ -612,7 +661,7 @@ impl FurrytiesCompositorState {
         self.scene.clear();
         let viewport = Rect::new(0.0, 0.0, self.output.width as f32, self.output.height as f32);
 
-        // Background wallpaper layer
+        // Background wallpaper layer (rendered by `WallpaperRenderPass` behind all Liquid Glass)
         self.scene.push(SceneNode {
             id: 0,
             layer: SceneLayer::Background,
@@ -620,7 +669,7 @@ impl FurrytiesCompositorState {
             corner_radius: 0.0,
             opacity: 1.0,
             focused: false,
-            material: SurfaceMaterial::OpaqueClient,
+            material: SurfaceMaterial::Wallpaper,
         });
 
         // Active workspace windows

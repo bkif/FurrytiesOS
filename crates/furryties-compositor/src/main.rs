@@ -74,13 +74,34 @@ async fn main() -> Result<()> {
     let state = Arc::new(RwLock::new(FurrytiesCompositorState::new(kind, output)));
     state.write().await.xwayland.mark_ready();
 
-    // 60 Hz animation ticker for spring-interpolated window geometry & transitions
+    // 60 Hz animation & live video frame scheduler (wakes immediately on new decoded RGBA frames)
     let anim_state = Arc::clone(&state);
+    let video_redraw = state
+        .read()
+        .await
+        .wallpaper_pass
+        .video_engine
+        .redraw_notifier();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(16));
         loop {
-            tick.tick().await;
-            anim_state.write().await.step_animations(1.0 / 60.0);
+            tokio::select! {
+                _ = tick.tick() => {
+                    let mut st = anim_state.write().await;
+                    if st.step_animations(1.0 / 60.0) {
+                        let _ = st.build_frame_batch();
+                        let _ = st.damage.commit_frame(1);
+                    }
+                }
+                _ = video_redraw.notified() => {
+                    let mut st = anim_state.write().await;
+                    if st.wallpaper_pass.poll_video_frame() {
+                        st.damage.mark_full_damage();
+                        let _ = st.build_frame_batch();
+                        let _ = st.damage.commit_frame(1);
+                    }
+                }
+            }
         }
     });
 

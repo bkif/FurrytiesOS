@@ -127,8 +127,9 @@ async fn main() -> Result<()> {
         } else {
             for wp in wallpapers {
                 let marker = if wp.active { "*" } else { " " };
+                let kind_tag = if wp.is_video { "[LIVE] " } else { "       " };
                 println!(
-                    "{marker} {:24}  {:4}x{:<4}  {}",
+                    "{marker} {kind_tag}{:24}  {:4}x{:<4}  {}",
                     wp.label,
                     wp.width,
                     wp.height,

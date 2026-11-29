@@ -67,13 +67,18 @@ pub async fn dispatch_compositor_request(
             (Response::Ok, None)
         }
         Request::SetWallpaper(path) => {
-            let dark_mode = state.read().await.theme.dark_mode;
-            {
+            let dark_mode = {
                 let mut guard = state.write().await;
                 guard.set_wallpaper(&path);
-                if let Ok(tokens) = furryties_theme::theme_from_wallpaper(&path, dark_mode) {
-                    guard.update_theme(tokens);
-                }
+                guard.theme.dark_mode
+            };
+            let theme_path = path.clone();
+            if let Ok(Ok(tokens)) = tokio::task::spawn_blocking(move || {
+                furryties_theme::theme_from_wallpaper(&theme_path, dark_mode)
+            })
+            .await
+            {
+                state.write().await.update_theme(tokens);
             }
             (Response::Ok, Some(Event::WallpaperChanged(path)))
         }
@@ -83,7 +88,19 @@ pub async fn dispatch_compositor_request(
             dark_mode,
         } => {
             let res = if let Some(wp) = wallpaper {
-                furryties_theme::theme_from_wallpaper(&wp, dark_mode)
+                match tokio::task::spawn_blocking(move || {
+                    furryties_theme::theme_from_wallpaper(&wp, dark_mode)
+                })
+                .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return (
+                            Response::Error(format!("theme extraction task failed: {e}")),
+                            None,
+                        );
+                    }
+                }
             } else {
                 furryties_theme::theme_from_hex(seed_hex.as_deref().unwrap_or("#6750A4"), dark_mode)
             };

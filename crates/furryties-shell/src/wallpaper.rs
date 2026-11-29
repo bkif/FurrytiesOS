@@ -143,6 +143,9 @@ impl WallpaperSurface {
             };
             let img = image::open(&image_path).ok()?.to_rgba8();
             let (width, height) = img.dimensions();
+            if width == 0 || height == 0 {
+                return None;
+            }
             Some(DecodedWallpaperTexture {
                 width,
                 height,
@@ -156,8 +159,21 @@ impl WallpaperSurface {
                 return Some(tex);
             }
         }
-        let fallback_path = Self::resolve_or_default(None)?;
-        decode_one(&fallback_path)
+        if let Some(fallback_path) = Self::resolve_or_default(None) {
+            if let Some(tex) = decode_one(&fallback_path) {
+                return Some(tex);
+            }
+        }
+        for static_fallback in [
+            std::path::Path::new(furryties_theme::DEFAULT_STATIC_WALLPAPER_PATH),
+            std::path::Path::new("assets/wallpapers/default-poster.png"),
+            std::path::Path::new("assets/wallpapers/default.jpg"),
+        ] {
+            if let Some(tex) = decode_one(static_fallback) {
+                return Some(tex);
+            }
+        }
+        None
     }
 
     /// Loads and decodes the active or bundled default FurrytiesOS wallpaper into memory.

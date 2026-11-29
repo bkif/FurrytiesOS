@@ -24,14 +24,16 @@ void main() {
 "#;
 
 /// Textured wallpaper fragment shader (OpenGL ES 3.00) with centered aspect-fill (`cover`)
-/// UV remapping and graceful procedural gradient fallback when no texture is bound.
+/// UV remapping, optional Y-axis flip for OpenGL bottom-up origin, and graceful procedural
+/// gradient fallback when no texture is bound.
 pub const WALLPAPER_FRAG_SHADER: &str = r#"#version 300 es
 precision highp float;
 
 uniform sampler2D u_wallpaper_tex;
 uniform vec4 u_uv_rect;      // u0, v0, u1, v1 centered aspect-fill crop
 uniform int u_has_texture;   // 1 = sample wallpaper texture, 0 = procedural fallback
-uniform float u_dim_factor;  // ambient brightness scalar (default 1.0)
+uniform int u_flip_y;        // 1 = flip V for GL bottom-up origin, 0 = top-down quad UV
+uniform float u_dim_factor;  // ambient brightness scalar (defaults safely to 1.0 if unset)
 uniform vec3 u_fallback_top;
 uniform vec3 u_fallback_bottom;
 
@@ -39,14 +41,16 @@ in vec2 v_uv;
 out vec4 o_color;
 
 void main() {
+    float dim = u_dim_factor > 0.001 ? u_dim_factor : 1.0;
+    vec2 sample_uv = u_flip_y != 0 ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv;
     if (u_has_texture != 0) {
-        vec2 cover_uv = mix(u_uv_rect.xy, u_uv_rect.zw, v_uv);
+        vec2 cover_uv = clamp(mix(u_uv_rect.xy, u_uv_rect.zw, sample_uv), vec2(0.0), vec2(1.0));
         vec4 texel = texture(u_wallpaper_tex, cover_uv);
-        o_color = vec4(texel.rgb * u_dim_factor, 1.0);
+        o_color = vec4(texel.rgb * dim, 1.0);
     } else {
-        float t = clamp(v_uv.y * 0.85 + v_uv.x * 0.15, 0.0, 1.0);
+        float t = clamp(sample_uv.y * 0.85 + sample_uv.x * 0.15, 0.0, 1.0);
         vec3 grad = mix(u_fallback_top, u_fallback_bottom, t);
-        o_color = vec4(grad * u_dim_factor, 1.0);
+        o_color = vec4(grad * dim, 1.0);
     }
 }
 "#;
@@ -60,8 +64,8 @@ struct WallpaperUniforms {
     fallback_bottom: vec4<f32>,
     has_texture: u32,
     dim_factor: f32,
-    _pad0: f32,
-    _pad1: f32,
+    flip_y: u32,
+    _pad1: u32,
 };
 
 @group(0) @binding(0) var<uniform> u_wp: WallpaperUniforms;
@@ -83,14 +87,16 @@ fn vs_main(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let dim = select(1.0, u_wp.dim_factor, u_wp.dim_factor > 0.001);
+    let sample_uv = select(in.uv, vec2<f32>(in.uv.x, 1.0 - in.uv.y), u_wp.flip_y != 0u);
     if (u_wp.has_texture != 0u) {
-        let cover_uv = mix(u_wp.uv_rect.xy, u_wp.uv_rect.zw, in.uv);
+        let cover_uv = clamp(mix(u_wp.uv_rect.xy, u_wp.uv_rect.zw, sample_uv), vec2<f32>(0.0), vec2<f32>(1.0));
         let texel = textureSample(t_wallpaper, s_wallpaper, cover_uv);
-        return vec4<f32>(texel.rgb * u_wp.dim_factor, 1.0);
+        return vec4<f32>(texel.rgb * dim, 1.0);
     }
-    let t = clamp(in.uv.y * 0.85 + in.uv.x * 0.15, 0.0, 1.0);
+    let t = clamp(sample_uv.y * 0.85 + sample_uv.x * 0.15, 0.0, 1.0);
     let grad = mix(u_wp.fallback_top.rgb, u_wp.fallback_bottom.rgb, t);
-    return vec4<f32>(grad * u_wp.dim_factor, 1.0);
+    return vec4<f32>(grad * dim, 1.0);
 }
 "#;
 
@@ -220,6 +226,27 @@ impl WallpaperTextureData {
             }
         }
 
+        // If default video poster decoding failed (e.g. missing ffmpeg/poster), try static image
+        // fallbacks before dropping to the procedural gradient.
+        let static_candidates = [
+            PathBuf::from(furryties_theme::DEFAULT_STATIC_WALLPAPER_PATH),
+            PathBuf::from("assets/wallpapers/default-poster.png"),
+            PathBuf::from("assets/wallpapers/default.jpg"),
+        ];
+        for candidate in &static_candidates {
+            if candidate.is_file() {
+                if let Some(decoded) = Self::decode_from_path(candidate) {
+                    info!(
+                        path = %candidate.display(),
+                        w = decoded.width,
+                        h = decoded.height,
+                        "loaded static fallback FurrytiesOS wallpaper texture"
+                    );
+                    return decoded;
+                }
+            }
+        }
+
         info!("no wallpaper media found on disk; using procedural shader gradient fallback");
         Self::procedural_fallback()
     }
@@ -301,6 +328,10 @@ impl WallpaperRenderPass {
                     .source_path
                     .clone()
                     .filter(|p| p.is_file() && is_video_wallpaper(p))
+            })
+            .or_else(|| {
+                furryties_theme::resolve_default_wallpaper_path()
+                    .filter(|p| p.is_file() && is_video_wallpaper(p))
             });
 
         if let Some(video_path) = candidate_video {
@@ -339,9 +370,12 @@ impl WallpaperRenderPass {
         self.texture = loaded;
         self.last_upload_kind = TextureUploadKind::FullRealloc;
 
-        if path.is_file() && is_video_wallpaper(path) && self.video_engine.load(path) {
+        let start_paused = self.user_paused || self.occluded;
+        if path.is_file()
+            && is_video_wallpaper(path)
+            && self.video_engine.load_with_paused(path, start_paused)
+        {
             self.active_video_path = Some(path.to_path_buf());
-            self.sync_video_pause_state();
             ok = true;
         }
         ok
@@ -364,6 +398,9 @@ impl WallpaperRenderPass {
             self.texture.width = w;
             self.texture.height = h;
             self.texture.is_procedural_fallback = false;
+            if self.texture.source_path.is_none() {
+                self.texture.source_path = self.active_video_path.clone();
+            }
             self.uv_rect = self
                 .texture
                 .compute_cover_uv(self.output_width, self.output_height);
@@ -472,5 +509,17 @@ mod tests {
         assert!(pass.is_video_paused());
         pass.resume_video();
         assert!(!pass.is_video_paused());
+    }
+
+    #[test]
+    fn resize_recomputes_cover_uv_and_shaders_guard_dim_factor() {
+        let mut pass = WallpaperRenderPass::new_with_software_mode(1920, 1080, None, true);
+        pass.texture = WallpaperTextureData::procedural_fallback(); // 64x36 (16:9)
+        pass.resize(1080, 1920); // portrait 9:16 display -> crops horizontally
+        assert!(pass.uv_rect[0] > 0.30 && pass.uv_rect[2] < 0.70);
+        assert_eq!(pass.uv_rect[1], 0.0);
+        assert_eq!(pass.uv_rect[3], 1.0);
+        assert!(pass.frag_src.contains("u_dim_factor > 0.001 ? u_dim_factor : 1.0"));
+        assert!(pass.wgsl_src.contains("select(1.0, u_wp.dim_factor, u_wp.dim_factor > 0.001)"));
     }
 }

@@ -239,6 +239,7 @@ impl ShellState {
         self.launcher.close();
         self.notifications.drawer.close();
         self.switcher.cancel();
+        self.wallpaper.set_video_paused(true);
         self.lockscreen.lock();
     }
 
@@ -352,13 +353,14 @@ impl ShellState {
     /// all visible shell surfaces into `batch`.
     pub fn step_and_render(&mut self, dt: f32, batch: &mut RenderBatch) {
         self.frame_count += 1;
+        self.lockscreen.step(dt);
+        self.wallpaper.set_video_paused(self.lockscreen.locked);
         self.wallpaper.step(dt);
         self.topbar.step(dt);
         self.dock.step_for_viewport(self.surfaces.output_width, dt);
         self.control_center.step(dt);
         self.notifications.step(dt);
         self.osd.step(dt);
-        self.lockscreen.step(dt);
         self.topbar.dnd_active = self.notifications.dnd_enabled;
         self.topbar.unread_notifications = self.notifications.unread_count();
 

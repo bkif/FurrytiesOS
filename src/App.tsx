@@ -104,19 +104,15 @@ export function App() {
   const [bootOverlayOpen, setBootOverlayOpen] = useState(false);
   const [notifications, setNotifications] = useState<OsNotification[]>([]);
   const [wallpaperFailed, setWallpaperFailed] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
   const [videoPaused, setVideoPaused] = useState(false);
 
   const zCounter = useRef(25);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  const isOccluded = useMemo(
-    () =>
-      locked ||
-      (Object.values(windows) as WindowState[]).some(
-        (w) => w.workspace === activeWorkspace && w.isOpen && !w.isMinimized && w.isMaximized
-      ),
-    [locked, windows, activeWorkspace]
-  );
+  // Only full-bleed lockscreen truly occludes the preview viewport; maximized Liquid Glass
+  // windows remain translucent with top-bar/dock margins so the live wallpaper stays animated.
+  const isOccluded = locked;
 
   const effectiveVideoPaused = videoPaused || isOccluded;
 
@@ -150,18 +146,23 @@ export function App() {
     };
   }, [activeWallpaper, uniforms.autoExtractMatugen]);
 
-  // Pause/resume live video element when occluded by maximized window, lockscreen, or user command
+  // Pause/resume live video element and recover playback when returning to the tab
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || activeWallpaper.kind !== 'video') return;
-    if (effectiveVideoPaused) {
-      el.pause();
-    } else {
-      el.play().catch(() => {
-        // Ignore autoplay promise rejection if browser defers playback until interaction
-      });
-    }
-  }, [effectiveVideoPaused, activeWallpaper]);
+    if (!el || activeWallpaper.kind !== 'video' || videoFailed) return;
+    const syncPlayback = () => {
+      if (effectiveVideoPaused || document.hidden) {
+        el.pause();
+      } else {
+        el.play().catch(() => {
+          // Ignore autoplay promise rejection if browser defers playback until interaction
+        });
+      }
+    };
+    syncPlayback();
+    document.addEventListener('visibilitychange', syncPlayback);
+    return () => document.removeEventListener('visibilitychange', syncPlayback);
+  }, [effectiveVideoPaused, activeWallpaper, videoFailed]);
 
   const pushNotification = useCallback((title: string, body: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -198,6 +199,7 @@ export function App() {
   const handleSelectWallpaper = useCallback(
     (wp: WallpaperItem) => {
       setWallpaperFailed(false);
+      setVideoFailed(false);
       setActiveWallpaper(wp);
       if (!uniforms.autoExtractMatugen) {
         setSeedHex(wp.fallbackSeed);
@@ -266,7 +268,7 @@ export function App() {
       {/* Aspect-fill Live Video / Image Wallpaper Layer with graceful fallback */}
       <div className="fixed inset-0 z-0">
         {!wallpaperFailed ? (
-          activeWallpaper.kind === 'video' ? (
+          activeWallpaper.kind === 'video' && !videoFailed ? (
             <video
               ref={videoRef}
               key={activeWallpaper.assetUrl}
@@ -276,12 +278,28 @@ export function App() {
               loop
               muted
               playsInline
-              onError={() => setWallpaperFailed(true)}
+              preload="auto"
+              disablePictureInPicture
+              onCanPlay={(e) => {
+                if (!effectiveVideoPaused) {
+                  e.currentTarget.play().catch(() => {});
+                }
+              }}
+              onError={() => {
+                setVideoFailed(true);
+                if (!activeWallpaper.posterUrl) {
+                  setWallpaperFailed(true);
+                }
+              }}
               className="w-full h-full object-cover object-center transition-opacity duration-500"
             />
           ) : (
             <img
-              src={activeWallpaper.assetUrl}
+              src={
+                activeWallpaper.kind === 'video'
+                  ? (activeWallpaper.posterUrl ?? activeWallpaper.assetUrl)
+                  : activeWallpaper.assetUrl
+              }
               alt={activeWallpaper.title}
               referrerPolicy="no-referrer"
               onError={() => setWallpaperFailed(true)}

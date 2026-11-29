@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
 /// Default fallback resolution when `ffprobe` is unavailable or returns no stream size.
@@ -115,7 +116,8 @@ pub fn detect_software_or_vm_mode() -> bool {
     false
 }
 
-/// Parses `ffprobe -of csv=p=0` output (e.g. `"3840,2160\n"`) into `(width, height)`.
+/// Parses `ffprobe -of csv=p=0` output (e.g. `"3840,2160\n"`) into `(width, height)`,
+/// safely skipping empty lines, trailing commas, `\r\n`, or non-numeric metadata rows.
 pub fn parse_ffprobe_dimensions(raw: &str) -> Option<(u32, u32)> {
     for line in raw.lines() {
         let trimmed = line.trim().trim_end_matches(',');
@@ -123,8 +125,18 @@ pub fn parse_ffprobe_dimensions(raw: &str) -> Option<(u32, u32)> {
             continue;
         }
         let mut parts = trimmed.split(',');
-        let w = parts.next()?.trim().parse::<u32>().ok()?;
-        let h = parts.next()?.trim().parse::<u32>().ok()?;
+        let Some(w_str) = parts.next() else {
+            continue;
+        };
+        let Some(h_str) = parts.next() else {
+            continue;
+        };
+        let Ok(w) = w_str.trim().parse::<u32>() else {
+            continue;
+        };
+        let Ok(h) = h_str.trim().parse::<u32>() else {
+            continue;
+        };
         if w > 0 && h > 0 {
             return Some((w, h));
         }
@@ -174,13 +186,18 @@ pub fn compute_scaled_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32)
     (even_w, even_h)
 }
 
-/// Builds the exact `ffmpeg` argument vector for muted, paced, infinitely looping raw RGBA streaming.
+/// Builds the exact `ffmpeg` argument vector for muted, paced, infinitely looping raw RGBA streaming
+/// using aspect-fill (`cover`) scaling + centered crop so frames never stretch even when `ffprobe`
+/// fails or source media contains rotation metadata, while guaranteeing exact `target_w * target_h * 4`
+/// byte frames on stdout.
 pub fn build_ffmpeg_stream_args(
     path: &Path,
     target_w: u32,
     target_h: u32,
     fps: u32,
 ) -> Vec<String> {
+    let w = (target_w & !1).max(2);
+    let h = (target_h & !1).max(2);
     vec![
         "-loglevel".into(),
         "error".into(),
@@ -191,7 +208,9 @@ pub fn build_ffmpeg_stream_args(
         "-i".into(),
         path.to_string_lossy().into_owned(),
         "-vf".into(),
-        format!("scale={target_w}:{target_h}:flags=bilinear"),
+        format!(
+            "scale={w}:{h}:flags=bilinear:force_original_aspect_ratio=increase,crop={w}:{h}"
+        ),
         "-r".into(),
         fps.clamp(1, 60).to_string(),
         "-f".into(),
@@ -205,6 +224,7 @@ pub fn build_ffmpeg_stream_args(
 struct SharedState {
     latest_frame: Mutex<Option<VideoFrame>>,
     redraw_pending: AtomicBool,
+    redraw_notify: Arc<Notify>,
     paused: AtomicBool,
     stop: AtomicBool,
     frame_sequence: AtomicU64,
@@ -214,11 +234,12 @@ struct SharedState {
 }
 
 impl SharedState {
-    fn new() -> Self {
+    fn new(redraw_notify: Arc<Notify>, initially_paused: bool) -> Self {
         Self {
             latest_frame: Mutex::new(None),
             redraw_pending: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
+            redraw_notify,
+            paused: AtomicBool::new(initially_paused),
             stop: AtomicBool::new(false),
             frame_sequence: AtomicU64::new(0),
             active_child: Mutex::new(None),
@@ -268,6 +289,7 @@ pub struct VideoWallpaperEngine {
     profile: VideoDecodeProfile,
     source_path: Option<PathBuf>,
     target_dims: (u32, u32),
+    redraw_notify: Arc<Notify>,
     shared: Arc<SharedState>,
     worker: Option<JoinHandle<()>>,
 }
@@ -288,11 +310,13 @@ impl VideoWallpaperEngine {
     /// Creates a new video wallpaper engine using the specified software/hardware mode.
     pub fn new(software_mode: bool) -> Self {
         let profile = VideoDecodeProfile::for_mode(software_mode);
+        let redraw_notify = Arc::new(Notify::new());
         Self {
             profile,
             source_path: None,
             target_dims: (profile.max_width, profile.max_height),
-            shared: Arc::new(SharedState::new()),
+            shared: Arc::new(SharedState::new(Arc::clone(&redraw_notify), false)),
+            redraw_notify,
             worker: None,
         }
     }
@@ -300,6 +324,12 @@ impl VideoWallpaperEngine {
     /// Creates a new video wallpaper engine auto-detecting hardware GPU vs VM/`llvmpipe` mode.
     pub fn detect() -> Self {
         Self::new(detect_software_or_vm_mode())
+    }
+
+    /// Returns a persistent async wake-up notifier signalled whenever a new RGBA video frame
+    /// is queued for GPU upload (`queue_redraw`), ensuring continuous animation even when idle.
+    pub fn redraw_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.redraw_notify)
     }
 
     /// Returns the active decode ceiling profile (`1280x720@24` in VM/SW, `1920x1080@30` on GPU).
@@ -333,6 +363,12 @@ impl VideoWallpaperEngine {
     /// (e.g., a static `.png`/`.jpg`/`.webp` image or missing path), returns `false` so the
     /// caller cleanly falls back to static image rendering.
     pub fn load(&mut self, path: impl AsRef<Path>) -> bool {
+        self.load_with_paused(path, false)
+    }
+
+    /// Loads `path` into the looping video engine with an explicit initial pause state,
+    /// avoiding a wasted `ffmpeg` spawn when loading while occluded or user-paused.
+    pub fn load_with_paused(&mut self, path: impl AsRef<Path>, initially_paused: bool) -> bool {
         self.stop();
 
         let path = path.as_ref();
@@ -349,7 +385,10 @@ impl VideoWallpaperEngine {
             self.profile.max_height,
         );
 
-        let shared = Arc::new(SharedState::new());
+        let shared = Arc::new(SharedState::new(
+            Arc::clone(&self.redraw_notify),
+            initially_paused,
+        ));
         let worker_shared = Arc::clone(&shared);
         let worker_path = path.to_path_buf();
         let fps = self.profile.fps;
@@ -549,6 +588,7 @@ fn video_decode_worker(
                         }
                     }
                     shared.redraw_pending.store(true, Ordering::Release);
+                    shared.redraw_notify.notify_one();
                 }
                 Err(_) => {
                     break;
@@ -590,7 +630,11 @@ mod tests {
     #[test]
     fn parses_ffprobe_csv_dimensions() {
         assert_eq!(parse_ffprobe_dimensions("3840,2160\n"), Some((3840, 2160)));
-        assert_eq!(parse_ffprobe_dimensions("1920,1080,\n"), Some((1920, 1080)));
+        assert_eq!(parse_ffprobe_dimensions("1920,1080,\r\n"), Some((1920, 1080)));
+        assert_eq!(
+            parse_ffprobe_dimensions("N/A,N/A\n\n2560,1440\n"),
+            Some((2560, 1440))
+        );
         assert_eq!(parse_ffprobe_dimensions("invalid"), None);
         assert_eq!(parse_ffprobe_dimensions("0,1080"), None);
     }
@@ -612,12 +656,22 @@ mod tests {
 
     #[test]
     fn builds_muted_looping_rgba_ffmpeg_command() {
-        let args = build_ffmpeg_stream_args(Path::new("/usr/share/backgrounds/furryties/default.mp4"), 1280, 720, 24);
+        let args = build_ffmpeg_stream_args(
+            Path::new("/usr/share/backgrounds/furryties/default.mp4"),
+            1280,
+            720,
+            24,
+        );
         assert!(args.windows(2).any(|w| w == ["-stream_loop", "-1"]));
         assert!(args.contains(&"-re".to_string()));
         assert!(args.contains(&"-an".to_string()));
         assert!(args.windows(2).any(|w| w == ["-pix_fmt", "rgba"]));
-        assert!(args.windows(2).any(|w| w == ["-vf", "scale=1280:720:flags=bilinear"]));
+        assert!(args.windows(2).any(|w| {
+            w == [
+                "-vf",
+                "scale=1280:720:flags=bilinear:force_original_aspect_ratio=increase,crop=1280:720",
+            ]
+        }));
         assert!(args.windows(2).any(|w| w == ["-r", "24"]));
         assert_eq!(args.last().map(String::as_str), Some("pipe:1"));
     }
@@ -634,6 +688,7 @@ mod tests {
     fn engine_ignores_static_images_and_stops_cleanly() {
         let mut engine = VideoWallpaperEngine::new(true);
         assert!(!engine.load(Path::new("/nonexistent/default.jpg")));
+        assert!(!engine.load_with_paused(Path::new("/nonexistent/default.mp4"), true));
         assert!(!engine.is_active());
         engine.pause();
         assert!(engine.is_paused());

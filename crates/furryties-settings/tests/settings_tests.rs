@@ -307,6 +307,18 @@ fn test_wallpaper_discovery_and_one_click_matugen_switch() {
     assert!(matches!(vid_req, furryties_ipc::protocol::Request::SetWallpaper(ref p) if p == &vid_path));
     assert_eq!(app.settings.appearance.wallpaper_mode, "video");
 
+    // Video without a poster sidecar (and unreadable stub bytes) must never panic or invoke image decoder on video
+    let unposted_vid = dir.join("clip-noposter.webm");
+    std::fs::write(&unposted_vid, b"not-a-valid-video").expect("write stub webm");
+    let gallery_unposted = app.available_wallpapers();
+    let webm_entry = gallery_unposted
+        .iter()
+        .find(|t| t.label == "clip-noposter.webm")
+        .expect("webm entry discovered");
+    assert!(webm_entry.is_video);
+    assert_eq!(webm_entry.badge.as_deref(), Some("LIVE"));
+    assert_eq!((webm_entry.width, webm_entry.height), (0, 0));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

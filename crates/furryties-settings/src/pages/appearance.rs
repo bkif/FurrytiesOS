@@ -242,13 +242,23 @@ pub fn discover_wallpaper_thumbnails(
         .into_iter()
         .map(|path| {
             let is_video = furryties_theme::is_video_wallpaper_ext(&path);
-            let poster_path = if is_video {
+            let poster_path = if is_video && path.is_file() {
                 furryties_theme::resolve_or_extract_video_poster(&path).ok()
             } else {
                 None
             };
-            let dims_source = poster_path.as_deref().unwrap_or(path.as_path());
-            let (width, height) = image::image_dimensions(dims_source).unwrap_or((0, 0));
+            // Never pass a raw video file (.mp4/.webm/etc.) to `image::image_dimensions`;
+            // video thumbnails strictly inspect their extracted PNG poster image.
+            let (width, height) = if is_video {
+                poster_path
+                    .as_deref()
+                    .and_then(|poster| image::image_dimensions(poster).ok())
+                    .unwrap_or((0, 0))
+            } else if path.is_file() {
+                image::image_dimensions(&path).unwrap_or((0, 0))
+            } else {
+                (0, 0)
+            };
             let label = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())

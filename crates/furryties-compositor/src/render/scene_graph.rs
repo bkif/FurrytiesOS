@@ -22,6 +22,7 @@ pub enum SceneLayer {
 /// Visual surface kind inside the compositor scene graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceMaterial {
+    Wallpaper,
     OpaqueClient,
     LiquidGlass,
     DimScrim,
@@ -46,6 +47,7 @@ pub struct SceneBuildStats {
     pub culled_nodes: usize,
     pub glass_panels: usize,
     pub quad_primitives: usize,
+    pub wallpaper_visible: bool,
 }
 
 /// Layered compositor scene graph builder.
@@ -126,6 +128,11 @@ impl SceneGraph {
             let radii = CornerRadii::uniform(node.corner_radius);
 
             match node.material {
+                SurfaceMaterial::Wallpaper => {
+                    // Rendered behind all Liquid Glass and client surfaces by `WallpaperRenderPass`;
+                    // never overwrite it with a solid `surface_container` quad or hairline border.
+                    stats.wallpaper_visible = true;
+                }
                 SurfaceMaterial::LiquidGlass => {
                     let mut u = theme.glass;
                     u.tint_rgba[3] *= node.opacity;

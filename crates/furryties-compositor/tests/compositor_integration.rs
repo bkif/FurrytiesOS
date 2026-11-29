@@ -297,5 +297,33 @@ async fn compositor_state_damage_scene_isolation_and_ipc_dispatch() {
     )
     .await;
     assert_eq!(resp_resume, Response::Ok);
+
+    // Regression checks: unlocked empty workspace keeps wallpaper visible with zero opaque overlay quads
+    let mut fresh = FurrytiesCompositorState::new(BackendKind::Headless, OutputInfo::default());
+    let (bg_batch, bg_stats) = fresh.build_frame_batch();
+    assert!(bg_stats.wallpaper_visible);
+    assert_eq!(bg_batch.quad_instances.len(), 0);
+
+    // Fullscreen window on workspace 1 occludes wallpaper; focusing window on workspace 2 resumes it
+    let fs_win = fresh.map_window("mpv", "Fullscreen Video");
+    fresh.apply_action(CompositorAction::ToggleFullscreen);
+    assert!(fresh.wallpaper_pass.is_video_paused());
+    fresh.apply_action(CompositorAction::SwitchWorkspace { id: 2 });
+    let ws2_win = fresh.map_window("furryties-term", "Terminal");
+    fresh.apply_action(CompositorAction::FocusWindow { window_id: fs_win });
+    assert!(fresh.wallpaper_pass.is_video_paused());
+    fresh.apply_action(CompositorAction::FocusWindow { window_id: ws2_win });
+    assert!(!fresh.wallpaper_pass.is_video_paused());
+
+    // Resize updates output dimensions, wallpaper UV crop, and marks redraw damage
+    fresh.resize_output(1080, 1920);
+    assert_eq!((fresh.output.width, fresh.output.height), (1080, 1920));
+    assert!(fresh.needs_redraw());
+
+    // Lock pauses wallpaper; unlock resumes it
+    fresh.apply_action(CompositorAction::LockSession);
+    assert!(fresh.wallpaper_pass.is_video_paused());
+    fresh.unlock_session(std::process::id()).expect("unlock session");
+    assert!(!fresh.wallpaper_pass.is_video_paused());
 }
 

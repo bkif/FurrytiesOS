@@ -319,8 +319,17 @@ pub async fn handle_request(
             seed_hex,
             dark_mode,
         } => {
-            let result = if let Some(ref wp) = wallpaper {
-                furryties_theme::theme_from_wallpaper(wp, dark_mode)
+            let result = if let Some(wp) = wallpaper {
+                match tokio::task::spawn_blocking(move || {
+                    furryties_theme::theme_from_wallpaper(&wp, dark_mode)
+                })
+                .await
+                {
+                    Ok(r) => r,
+                    Err(err) => {
+                        return Response::Error(format!("theme extraction task failed: {err}"));
+                    }
+                }
             } else if let Some(ref hex) = seed_hex {
                 furryties_theme::theme_from_hex(hex, dark_mode)
             } else {
@@ -358,7 +367,12 @@ pub async fn handle_request(
         Request::SetWallpaper(path) => {
             let dark_mode = state.inner.read().await.theme.dark_mode;
             state.broadcast(Event::WallpaperChanged(path.clone()));
-            if let Ok(tokens) = furryties_theme::theme_from_wallpaper(&path, dark_mode) {
+            let theme_path = path.clone();
+            if let Ok(Ok(tokens)) = tokio::task::spawn_blocking(move || {
+                furryties_theme::theme_from_wallpaper(&theme_path, dark_mode)
+            })
+            .await
+            {
                 state.inner.write().await.theme = tokens.clone();
                 state.broadcast(Event::ThemeUpdated(Box::new(tokens)));
             }

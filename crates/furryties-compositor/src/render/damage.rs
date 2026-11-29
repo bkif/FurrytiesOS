@@ -39,6 +39,11 @@ impl DamageTracker {
         self.current_damage.clear();
     }
 
+    /// Returns true if any full or partial damage is queued for the next frame commit.
+    pub fn has_damage(&self) -> bool {
+        self.full_damage_pending || !self.current_damage.is_empty()
+    }
+
     /// Marks `rect` dirty, automatically clipped to output bounds and merged with
     /// overlapping rectangles to keep clip counts small.
     pub fn add_damage(&mut self, rect: Rect) {

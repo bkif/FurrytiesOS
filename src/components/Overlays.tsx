@@ -273,6 +273,11 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   onUnlock,
 }) => {
   const [now, setNow] = useState(() => new Date());
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [wallpaper.id]);
 
   useEffect(() => {
     if (!locked) return;
@@ -283,13 +288,16 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   if (!locked) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center p-6">
-      <img
-        src={wallpaper.posterUrl ?? wallpaper.assetUrl}
-        alt={wallpaper.title}
-        referrerPolicy="no-referrer"
-        className="absolute inset-0 w-full h-full object-cover scale-105 blur-md"
-      />
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center p-6 bg-slate-950">
+      {!imgFailed && (
+        <img
+          src={wallpaper.posterUrl ?? wallpaper.assetUrl}
+          alt={wallpaper.title}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="absolute inset-0 w-full h-full object-cover scale-105 blur-md"
+        />
+      )}
       <div className="absolute inset-0 bg-slate-950/60" />
 
       <div className="relative z-10 liquid-glass-strong rounded-2xl p-8 w-full max-w-sm text-center space-y-6">

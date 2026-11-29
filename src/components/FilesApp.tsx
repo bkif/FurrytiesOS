@@ -22,6 +22,7 @@ export const FilesApp: React.FC<FilesAppProps> = ({
 }) => {
   const [section, setSection] = useState<FolderFilter>('wallpapers');
   const [selectedFile, setSelectedFile] = useState<VirtualFileEntry>(VIRTUAL_FILES[0]);
+  const [failedVideoUrl, setFailedVideoUrl] = useState<string | null>(null);
 
   const filteredFiles =
     section === 'wallpapers'
@@ -158,19 +159,24 @@ export const FilesApp: React.FC<FilesAppProps> = ({
             {previewWallpaper ? (
               <div className="space-y-3">
                 <div className="relative aspect-video rounded-xl overflow-hidden border border-white/15 bg-slate-900">
-                  {previewWallpaper.kind === 'video' ? (
+                  {previewWallpaper.kind === 'video' &&
+                  failedVideoUrl !== previewWallpaper.assetUrl ? (
                     <video
+                      key={previewWallpaper.assetUrl}
                       src={previewWallpaper.assetUrl}
                       poster={previewWallpaper.posterUrl}
                       autoPlay
                       loop
                       muted
                       playsInline
+                      preload="auto"
+                      disablePictureInPicture
+                      onError={() => setFailedVideoUrl(previewWallpaper.assetUrl)}
                       className="w-full h-full object-cover"
                     />
                   ) : (
                     <img
-                      src={previewWallpaper.assetUrl}
+                      src={previewWallpaper.posterUrl ?? previewWallpaper.assetUrl}
                       alt={previewWallpaper.title}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"

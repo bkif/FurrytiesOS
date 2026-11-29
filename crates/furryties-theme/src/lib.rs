@@ -186,17 +186,36 @@ fn cached_poster_path(video_path: &Path) -> std::path::PathBuf {
 /// thumbnails and Matugen HCT color palette extraction.
 pub fn resolve_or_extract_video_poster(video_path: &Path) -> Result<std::path::PathBuf> {
     let sibling = sibling_poster_path(video_path);
-    if sibling.is_file() {
+    if sibling.is_file() && std::fs::metadata(&sibling).map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(sibling);
     }
 
-    let cached = cached_poster_path(video_path);
+    if !video_path.is_file() {
+        return Err(ThemeError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("video wallpaper not found: {}", video_path.display()),
+        )));
+    }
+
+    let mut cached = cached_poster_path(video_path);
     if cached.is_file() && std::fs::metadata(&cached).map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(cached);
     }
 
     if let Some(parent) = cached.parent() {
-        std::fs::create_dir_all(parent)?;
+        if std::fs::create_dir_all(parent).is_err() {
+            let fallback_dir = std::env::temp_dir().join("furryties").join("posters");
+            std::fs::create_dir_all(&fallback_dir)?;
+            let name = cached
+                .file_name()
+                .map(|n| n.to_os_string())
+                .unwrap_or_else(|| "wallpaper-poster.png".into());
+            cached = fallback_dir.join(name);
+            if cached.is_file() && std::fs::metadata(&cached).map(|m| m.len() > 0).unwrap_or(false)
+            {
+                return Ok(cached);
+            }
+        }
     }
 
     let run_extract = |seek: Option<&str>| -> std::io::Result<bool> {
@@ -208,7 +227,10 @@ pub fn resolve_or_extract_video_poster(video_path: &Path) -> Result<std::path::P
         cmd.arg("-i")
             .arg(video_path)
             .args(["-vframes", "1"])
-            .arg(&cached);
+            .arg(&cached)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         let status = cmd.status()?;
         Ok(status.success()
             && cached.is_file()
@@ -393,6 +415,16 @@ video_fps = 24
         assert_eq!(parsed.wallpaper_mode, "video");
         assert!(parsed.loop_video);
         assert_eq!(parsed.video_fps, 24);
+    }
+
+    #[test]
+    fn resolves_sibling_poster_and_rejects_missing_video_gracefully() {
+        let poster = sibling_poster_path(Path::new("/usr/share/backgrounds/furryties/default.mp4"));
+        assert_eq!(
+            poster,
+            std::path::PathBuf::from("/usr/share/backgrounds/furryties/default-poster.png")
+        );
+        assert!(resolve_or_extract_video_poster(Path::new("/nonexistent/missing.mp4")).is_err());
     }
 }
 
