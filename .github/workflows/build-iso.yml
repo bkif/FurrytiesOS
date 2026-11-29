@@ -84,8 +84,8 @@ jobs:
                 if (( VID_BYTES > 20971520 )); then
                   echo "Transcoding staged ISO video copy to crisp 1080p muted H.264 to save ISO space..."
                   ffmpeg -loglevel error -y -i "${BG_DIR}/default.mp4" \
-                    -vf "scale=min(1920\,iw):min(1080\,ih):force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2" \
-                    -r 30 -an -c:v libx264 -profile:v main -pix_fmt yuv420p -preset slow -crf 23 -movflags +faststart \
+                    -c:v libx264 -crf 23 -preset medium -profile:v main -pix_fmt yuv420p \
+                    -vf "scale=min(1920\,iw):-2" -an -movflags +faststart \
                     /tmp/default-iso.mp4
                   mv /tmp/default-iso.mp4 "${BG_DIR}/default.mp4"
                   ls -lh "${BG_DIR}/default.mp4"
@@ -159,8 +159,8 @@ jobs:
           mkdir -p release-assets
 
           # GitHub Releases hard per-asset limit is 2 GiB (2,147,483,648 bytes).
-          # Auto-split at 1950 MiB (2,044,723,200 bytes) into 1900 MiB chunks as a safety net.
-          SPLIT_THRESHOLD=2044723200
+          # Auto-split at >= 2,040,109,465 bytes (~1950 MiB) into 1900 MiB chunks as a safety net.
+          SPLIT_THRESHOLD=2040109465
           GH_HARD_LIMIT=2147483648
           ISO_SPLIT="false"
 
