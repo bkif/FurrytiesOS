@@ -150,6 +150,12 @@ impl SettingsApp {
             anyhow::bail!("wallpaper file does not exist: {}", wp_path.display());
         }
         self.settings.appearance.wallpaper = Some(wp_path.clone());
+        self.settings.appearance.wallpaper_mode =
+            if furryties_theme::is_video_wallpaper_ext(&wp_path) {
+                "video".to_string()
+            } else {
+                "image".to_string()
+            };
         if self.settings.appearance.extract_seed_from_wallpaper {
             if let Ok(tokens) =
                 furryties_theme::theme_from_wallpaper(&wp_path, self.settings.appearance.dark_mode)

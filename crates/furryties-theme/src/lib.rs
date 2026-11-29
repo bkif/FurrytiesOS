@@ -91,22 +91,145 @@ pub fn hex_to_hct(hex: &str) -> Result<Hct> {
     Ok(Hct::from_srgb(Srgb::from_hex(hex)?))
 }
 
-/// Default bundled FurrytiesOS furry wallpaper installed on live/installed systems.
-pub const DEFAULT_WALLPAPER_PATH: &str = "/usr/share/backgrounds/furryties/default.jpg";
+/// Default bundled FurrytiesOS looping video live wallpaper installed on live/installed systems.
+pub const DEFAULT_WALLPAPER_PATH: &str = "/usr/share/backgrounds/furryties/default.mp4";
+
+/// Fallback static default wallpaper path if the video wallpaper is unavailable.
+pub const DEFAULT_STATIC_WALLPAPER_PATH: &str = "/usr/share/backgrounds/furryties/default.jpg";
 
 /// Default system directory containing bundled FurrytiesOS wallpapers.
 pub const DEFAULT_WALLPAPER_DIR: &str = "/usr/share/backgrounds/furryties";
 
-/// Returns true if `path` has a supported wallpaper image extension (`png`, `jpg`, `jpeg`, `webp`).
-pub fn is_supported_wallpaper_ext(path: &Path) -> bool {
+/// Parsed subset of `~/.config/furryties/theme.toml` controlling static & live video wallpapers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeTomlConfig {
+    pub wallpaper: Option<std::path::PathBuf>,
+    pub wallpaper_mode: String,
+    pub loop_video: bool,
+    pub video_fps: u32,
+}
+
+impl Default for ThemeTomlConfig {
+    fn default() -> Self {
+        Self {
+            wallpaper: Some(std::path::PathBuf::from(DEFAULT_WALLPAPER_PATH)),
+            wallpaper_mode: "video".to_string(),
+            loop_video: true,
+            video_fps: 30,
+        }
+    }
+}
+
+/// Returns true if `path` has a supported static wallpaper image extension (`png`, `jpg`, `jpeg`, `webp`).
+pub fn is_image_wallpaper_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
         .unwrap_or(false)
 }
 
-/// Discovers all readable wallpaper images in `dir`, ordering `default.*` first followed by
-/// sorted filenames.
+/// Returns true if `path` has a supported live video wallpaper extension
+/// (`mp4`, `webm`, `mkv`, `mov`, `avi`, `gif`).
+pub fn is_video_wallpaper_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "mp4" | "webm" | "mkv" | "mov" | "avi" | "gif"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Returns true if `path` is a supported wallpaper image or video file.
+pub fn is_supported_wallpaper_ext(path: &Path) -> bool {
+    is_image_wallpaper_ext(path) || is_video_wallpaper_ext(path)
+}
+
+/// Returns true if `path` is an internal generated video poster sidecar (`*-poster.png`)
+/// that should be excluded from user-facing wallpaper gallery listings.
+pub fn is_poster_sidecar(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| name.to_ascii_lowercase().ends_with("-poster.png"))
+        .unwrap_or(false)
+}
+
+/// Returns the expected sibling poster image path (`<stem>-poster.png`) for a video wallpaper.
+pub fn sibling_poster_path(video_path: &Path) -> std::path::PathBuf {
+    let stem = video_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("wallpaper");
+    video_path.with_file_name(format!("{stem}-poster.png"))
+}
+
+/// Returns the user-writable cache poster path for runtime-extracted video frames.
+fn cached_poster_path(video_path: &Path) -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    let stem = video_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("wallpaper");
+    let size_hint = std::fs::metadata(video_path).map(|m| m.len()).unwrap_or(0);
+    base.join("furryties")
+        .join("posters")
+        .join(format!("{stem}-{size_hint}-poster.png"))
+}
+
+/// Resolves an existing sibling poster (`default-poster.png`) or extracts a representative frame
+/// from a video wallpaper via `ffmpeg -vframes 1` into a writable cache path for instantaneous
+/// thumbnails and Matugen HCT color palette extraction.
+pub fn resolve_or_extract_video_poster(video_path: &Path) -> Result<std::path::PathBuf> {
+    let sibling = sibling_poster_path(video_path);
+    if sibling.is_file() {
+        return Ok(sibling);
+    }
+
+    let cached = cached_poster_path(video_path);
+    if cached.is_file() && std::fs::metadata(&cached).map(|m| m.len() > 0).unwrap_or(false) {
+        return Ok(cached);
+    }
+
+    if let Some(parent) = cached.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let run_extract = |seek: Option<&str>| -> std::io::Result<bool> {
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.args(["-loglevel", "error", "-y"]);
+        if let Some(ts) = seek {
+            cmd.args(["-ss", ts]);
+        }
+        cmd.arg("-i")
+            .arg(video_path)
+            .args(["-vframes", "1"])
+            .arg(&cached);
+        let status = cmd.status()?;
+        Ok(status.success()
+            && cached.is_file()
+            && std::fs::metadata(&cached).map(|m| m.len() > 0).unwrap_or(false))
+    };
+
+    if run_extract(Some("00:00:01")).unwrap_or(false) || run_extract(None).unwrap_or(false) {
+        return Ok(cached);
+    }
+
+    Err(ThemeError::Io(std::io::Error::new(
+        std::io::ErrorKind::Other,
+        format!(
+            "failed to extract poster frame from video wallpaper {}",
+            video_path.display()
+        ),
+    )))
+}
+
+/// Discovers all readable wallpaper videos and images in `dir`, excluding internal
+/// `*-poster.png` sidecars and ordering `default.*` (preferring video) first.
 pub fn discover_wallpapers(dir: &Path) -> Vec<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -114,7 +237,7 @@ pub fn discover_wallpapers(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut paths: Vec<std::path::PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file() && is_supported_wallpaper_ext(p))
+        .filter(|p| p.is_file() && is_supported_wallpaper_ext(p) && !is_poster_sidecar(p))
         .collect();
     paths.sort_by(|a, b| {
         let a_default = a
@@ -127,32 +250,62 @@ pub fn discover_wallpapers(dir: &Path) -> Vec<std::path::PathBuf> {
             .and_then(|s| s.to_str())
             .map(|s| s.eq_ignore_ascii_case("default"))
             .unwrap_or(false);
-        b_default.cmp(&a_default).then_with(|| a.cmp(b))
+        let a_video = is_video_wallpaper_ext(a);
+        let b_video = is_video_wallpaper_ext(b);
+        b_default
+            .cmp(&a_default)
+            .then_with(|| b_video.cmp(&a_video))
+            .then_with(|| a.cmp(b))
     });
     paths
 }
 
-/// Parses the `wallpaper = "..."` key from a lightweight `theme.toml` file.
-pub fn parse_theme_toml_wallpaper(content: &str) -> Option<std::path::PathBuf> {
+/// Parses wallpaper and live-video configuration keys from a `theme.toml` file.
+pub fn parse_theme_toml_config(content: &str) -> ThemeTomlConfig {
+    let mut cfg = ThemeTomlConfig {
+        wallpaper: None,
+        ..ThemeTomlConfig::default()
+    };
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         if let Some((key, val)) = trimmed.split_once('=') {
-            if key.trim() == "wallpaper" {
-                let raw = val.trim().trim_matches('"').trim_matches('\'');
-                if !raw.is_empty() {
-                    return Some(std::path::PathBuf::from(raw));
+            let k = key.trim();
+            let raw = val.trim().trim_matches('"').trim_matches('\'');
+            match k {
+                "wallpaper" if !raw.is_empty() => {
+                    cfg.wallpaper = Some(std::path::PathBuf::from(raw));
                 }
+                "wallpaper_mode" if !raw.is_empty() => {
+                    cfg.wallpaper_mode = raw.to_ascii_lowercase();
+                }
+                "loop_video" => {
+                    if let Ok(b) = raw.parse::<bool>() {
+                        cfg.loop_video = b;
+                    }
+                }
+                "video_fps" => {
+                    if let Ok(fps) = raw.parse::<u32>() {
+                        cfg.video_fps = fps.clamp(1, 60);
+                    }
+                }
+                _ => {}
             }
         }
     }
-    None
+    cfg
+}
+
+/// Parses the `wallpaper = "..."` key from a lightweight `theme.toml` file.
+pub fn parse_theme_toml_wallpaper(content: &str) -> Option<std::path::PathBuf> {
+    parse_theme_toml_config(content).wallpaper
 }
 
 /// Resolves the active wallpaper path from `~/.config/furryties/theme.toml`, falling back to
-/// `/usr/share/backgrounds/furryties/default.jpg` (or the first bundled image in the wallpaper dir).
+/// `/usr/share/backgrounds/furryties/default.mp4`, `/usr/share/backgrounds/furryties/default.jpg`,
+/// or the first bundled wallpaper in the system wallpaper directory.
 pub fn resolve_default_wallpaper_path() -> Option<std::path::PathBuf> {
     if let Some(cfg_home) = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
@@ -168,9 +321,14 @@ pub fn resolve_default_wallpaper_path() -> Option<std::path::PathBuf> {
         }
     }
 
-    let default_path = Path::new(DEFAULT_WALLPAPER_PATH);
-    if default_path.is_file() {
-        return Some(default_path.to_path_buf());
+    let default_video = Path::new(DEFAULT_WALLPAPER_PATH);
+    if default_video.is_file() {
+        return Some(default_video.to_path_buf());
+    }
+
+    let default_static = Path::new(DEFAULT_STATIC_WALLPAPER_PATH);
+    if default_static.is_file() {
+        return Some(default_static.to_path_buf());
     }
 
     discover_wallpapers(Path::new(DEFAULT_WALLPAPER_DIR))
@@ -178,8 +336,9 @@ pub fn resolve_default_wallpaper_path() -> Option<std::path::PathBuf> {
         .next()
 }
 
-/// Derives the default first-boot Matugen HCT palette from the configured/bundled furry wallpaper,
-/// falling back gracefully to the curated twilight-slate seed if no image exists on disk.
+/// Derives the default first-boot Matugen HCT palette from the configured/bundled wallpaper
+/// (automatically extracting a representative frame for video wallpapers), falling back
+/// gracefully to the curated twilight-slate seed if no media exists on disk.
 pub fn theme_from_default_wallpaper(dark_mode: bool) -> ThemeTokens {
     if let Some(wp) = resolve_default_wallpaper_path() {
         if let Ok(tokens) = theme_from_wallpaper(&wp, dark_mode) {
@@ -197,3 +356,43 @@ pub fn glass_uniforms_from_hex(seed_hex: &str, dark_mode: bool) -> Result<Liquid
     let scheme = ThemeScheme::from_seed(srgb, dark_mode);
     Ok(compute_glass_uniforms(&scheme))
 }
+
+#[cfg(test)]
+mod video_wallpaper_theme_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_video_and_image_wallpaper_extensions() {
+        assert!(is_video_wallpaper_ext(Path::new("default.mp4")));
+        assert!(is_video_wallpaper_ext(Path::new("loop.WEBM")));
+        assert!(is_video_wallpaper_ext(Path::new("clip.mkv")));
+        assert!(is_video_wallpaper_ext(Path::new("anim.gif")));
+        assert!(!is_video_wallpaper_ext(Path::new("default.jpg")));
+        assert!(is_image_wallpaper_ext(Path::new("default.jpg")));
+        assert!(is_supported_wallpaper_ext(Path::new("default.mp4")));
+        assert!(is_poster_sidecar(Path::new("default-poster.png")));
+        assert!(!is_poster_sidecar(Path::new("default.png")));
+    }
+
+    #[test]
+    fn parses_theme_toml_video_settings() {
+        let toml = r#"
+# comment
+wallpaper = "/usr/share/backgrounds/furryties/default.mp4"
+wallpaper_mode = "video"
+loop_video = true
+video_fps = 24
+"#;
+        let parsed = parse_theme_toml_config(toml);
+        assert_eq!(
+            parsed.wallpaper,
+            Some(std::path::PathBuf::from(
+                "/usr/share/backgrounds/furryties/default.mp4"
+            ))
+        );
+        assert_eq!(parsed.wallpaper_mode, "video");
+        assert!(parsed.loop_video);
+        assert_eq!(parsed.video_fps, 24);
+    }
+}
+

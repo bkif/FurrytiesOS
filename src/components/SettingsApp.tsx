@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Cpu, Image as ImageIcon, Layers, ShieldCheck } from 'lucide-react';
+import { Check, Cpu, Image as ImageIcon, Layers, Pause, Play, ShieldCheck } from 'lucide-react';
 import { BOOT_DIAGNOSTICS, BUNDLED_WALLPAPERS } from '../data/furrytiesData';
 import type {
   GlassUniforms,
@@ -15,6 +15,8 @@ interface SettingsAppProps {
   uniforms: GlassUniforms;
   profile: PerformanceProfile;
   graphicsMode: GraphicsBackendMode;
+  videoPaused: boolean;
+  onToggleVideoPaused: () => void;
   onSelectWallpaper: (wp: WallpaperItem) => void;
   onUpdateUniforms: (patch: Partial<GlassUniforms>) => void;
   onManualSeedChange: (hex: string) => void;
@@ -30,6 +32,8 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
   uniforms,
   profile,
   graphicsMode,
+  videoPaused,
+  onToggleVideoPaused,
   onSelectWallpaper,
   onUpdateUniforms,
   onManualSeedChange,
@@ -103,9 +107,10 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
               {BUNDLED_WALLPAPERS.map((wp) => {
                 const isSelected = wp.id === activeWallpaper.id;
+                const thumbSrc = wp.posterUrl ?? wp.assetUrl;
                 return (
                   <button
                     key={wp.id}
@@ -119,12 +124,20 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
                   >
                     <div className="relative aspect-video bg-slate-900 overflow-hidden">
                       <img
-                        src={wp.assetUrl}
+                        src={thumbSrc}
                         alt={wp.title}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
+                      {wp.kind === 'video' && (
+                        <span
+                          className="absolute top-2 left-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold tracking-wider text-slate-950"
+                          style={{ backgroundColor: palette.primary }}
+                        >
+                          LIVE
+                        </span>
+                      )}
                       {isSelected && (
                         <span
                           className="absolute top-2 right-2 h-6 w-6 rounded-full flex items-center justify-center text-slate-950"
@@ -141,15 +154,35 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
                     <div className="p-3 space-y-1">
                       <div className="text-sm font-medium text-white truncate">{wp.title}</div>
                       <div className="text-xs text-slate-400 flex items-center gap-1.5">
-                        <span>{wp.accentLabel}</span>
+                        <span className="truncate">{wp.accentLabel}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{wp.resolution}</span>
+                        <span className="font-mono tabular-nums truncate">{wp.resolution}</span>
                       </div>
                     </div>
                   </button>
                 );
               })}
             </div>
+
+            {activeWallpaper.kind === 'video' && (
+              <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-medium text-white">Live Video Wallpaper Playback</div>
+                  <div className="text-xs text-slate-400">
+                    Managed ffmpeg loop ({graphicsMode === 'vm-llvmpipe' ? '1280×720 @ 24fps VM cap' : '1920×1080 @ 30fps GPU'}). Auto-pauses when maximized or locked.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleVideoPaused}
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-950 flex items-center gap-2 transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
+                  style={{ backgroundColor: palette.primary }}
+                >
+                  {videoPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                  <span>{videoPaused ? 'Resume Loop' : 'Pause Loop'}</span>
+                </button>
+              </div>
+            )}
 
             <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-4">
               <div>

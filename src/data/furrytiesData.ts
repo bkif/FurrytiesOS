@@ -1,14 +1,32 @@
+import defaultVideoPoster from '../assets/images/furryties_default_poster.png';
 import defaultWallpaper from '../assets/images/furryties_default_1795959495382.jpg';
 import midnightWallpaper from '../assets/images/furryties_01_1795959497198.jpg';
 import autumnWallpaper from '../assets/images/furryties_02_1795959498459.jpg';
 import type { VirtualFileEntry, WallpaperItem } from '../types/os';
 
+const DEFAULT_LIVE_VIDEO_URL =
+  '/assets/aistudio/6yGywtKsMolp274_dont_mind_it_2_173332_6c185eb9.mp4';
+
 export const BUNDLED_WALLPAPERS: WallpaperItem[] = [
   {
     id: 'default',
+    filename: 'default.mp4',
+    kind: 'video',
+    title: 'Abyssal Current (Live Loop)',
+    subtitle: 'Default FurrytiesOS looping video live wallpaper · 4K H.264 30fps (-stream_loop -1)',
+    systemPath: '/usr/share/backgrounds/furryties/default.mp4',
+    assetUrl: DEFAULT_LIVE_VIDEO_URL,
+    posterUrl: defaultVideoPoster,
+    fallbackSeed: '#4FB6E8',
+    accentLabel: 'Pelagic Cyan',
+    resolution: '3840 × 2160 · 30fps',
+  },
+  {
+    id: 'default-static',
     filename: 'default.jpg',
+    kind: 'image',
     title: 'Alpine Twilight Overlook',
-    subtitle: 'Default FurrytiesOS hero artwork · Swiss twilight slate & lantern amber',
+    subtitle: 'Static fallback hero artwork · Swiss twilight slate & lantern amber',
     systemPath: '/usr/share/backgrounds/furryties/default.jpg',
     assetUrl: defaultWallpaper,
     fallbackSeed: '#6FA3DC',
@@ -18,6 +36,7 @@ export const BUNDLED_WALLPAPERS: WallpaperItem[] = [
   {
     id: 'furryties-01',
     filename: 'furryties-01.jpg',
+    kind: 'image',
     title: 'Glacial Aurora Tarn',
     subtitle: 'Midnight mountain conifer reflection · Deep obsidian & aurora teal',
     systemPath: '/usr/share/backgrounds/furryties/furryties-01.jpg',
@@ -29,6 +48,7 @@ export const BUNDLED_WALLPAPERS: WallpaperItem[] = [
   {
     id: 'furryties-02',
     filename: 'furryties-02.jpg',
+    kind: 'image',
     title: 'Autumn Larch Conservatory',
     subtitle: 'Golden-hour alpine timber conservatory · Warm ochre & larch sage',
     systemPath: '/usr/share/backgrounds/furryties/furryties-02.jpg',
@@ -40,24 +60,30 @@ export const BUNDLED_WALLPAPERS: WallpaperItem[] = [
 ];
 
 export const FURRYTIES_CRATES = [
-  { name: 'furryties-ipc', kind: 'Library', role: 'Length-prefixed Unix socket bus & backoff reconnect' },
+  { name: 'furryties-ipc', kind: 'Library', role: 'Length-prefixed Unix socket bus & wallpaper playback commands' },
   { name: 'furrytiesd', kind: 'Binary', role: 'Telemetry daemon with VM-safe GPU/thermal fallbacks' },
-  { name: 'furryties-ctl', kind: 'Binary', role: 'CLI controller for theme, wallpaper, modes & status' },
-  { name: 'furryties-theme', kind: 'Library', role: 'CAM16/HCT Matugen color engine & glass uniforms' },
+  { name: 'furryties-ctl', kind: 'Binary', role: 'CLI controller for live/static wallpaper, theme, modes & status' },
+  { name: 'furryties-theme', kind: 'Library', role: 'CAM16/HCT Matugen engine with video poster frame extraction' },
   { name: 'furryties-ui', kind: 'Library', role: 'Flexbox layout, spring physics, fontdue & GLES3 shaders' },
-  { name: 'furryties-compositor', kind: 'Binary', role: 'Wayland compositor with DRM/KMS & llvmpipe fallback' },
-  { name: 'furryties-shell', kind: 'Binary', role: 'Layer-shell top bar, dock, wallpaper & lockscreen' },
+  { name: 'furryties-compositor', kind: 'Binary', role: 'Wayland compositor with looping ffmpeg live video wallpaper engine' },
+  { name: 'furryties-shell', kind: 'Binary', role: 'Layer-shell top bar, dock, live wallpaper surface & lockscreen' },
   { name: 'furryties-term', kind: 'Binary', role: 'GPU-accelerated PTY terminal with ANSI & splits' },
   { name: 'furryties-files', kind: 'Binary', role: 'Native file manager with git2 status & preview pane' },
   { name: 'furryties-monitor', kind: 'Binary', role: '300-sample ring buffer telemetry & process inspector' },
   { name: 'furryties-setup', kind: 'Binary', role: 'Ratatui GPT/EFI/Btrfs & systemd-boot TUI installer' },
   { name: 'furryties-code', kind: 'Binary', role: 'Liquid Glass rope-buffer editor with LSP support' },
   { name: 'furryties-pkg', kind: 'Binary', role: 'Arch/AUR package manager with Btrfs rollback hooks' },
-  { name: 'furryties-settings', kind: 'Binary', role: 'System settings, wallpaper gallery & shader tuner' },
+  { name: 'furryties-settings', kind: 'Binary', role: 'System settings, LIVE video/image wallpaper gallery & shader tuner' },
   { name: 'furryties-ai', kind: 'Binary', role: 'Local Ollama streaming client & IPC action bridge' },
 ] as const;
 
 export const BOOT_DIAGNOSTICS = [
+  {
+    id: 'video-wp',
+    label: 'Looping Video Live Wallpaper Engine',
+    detail: 'Managed ffmpeg RGBA pipe (-stream_loop -1 -re -an) with double-buffered glTexSubImage2D uploads, 720p@24 VM cap, and fullscreen occlusion pause.',
+    status: 'Configured',
+  },
   {
     id: 'firstboot',
     label: 'Non-interactive systemd-firstboot',
@@ -73,7 +99,7 @@ export const BOOT_DIAGNOSTICS = [
   {
     id: 'vm-gl',
     label: 'VirtualBox / QEMU software-GL fallback',
-    detail: 'Auto-detects missing /dev/dri/renderD128 or hypervisor in .bash_profile and exports llvmpipe + WLR software renderer.',
+    detail: 'Auto-detects missing /dev/dri/renderD128 or hypervisor in .bash_profile and exports llvmpipe + 1280x720@24fps video decode cap.',
     status: 'Configured',
   },
   {
@@ -86,13 +112,22 @@ export const BOOT_DIAGNOSTICS = [
 
 export const VIRTUAL_FILES: VirtualFileEntry[] = [
   {
+    path: '/usr/share/backgrounds/furryties/default.mp4',
+    name: 'default.mp4',
+    dir: '/usr/share/backgrounds/furryties',
+    kind: 'video',
+    size: '37.6 MiB',
+    summary: 'Default FurrytiesOS looping live video wallpaper (3840×2160 @ 30fps, H.264)',
+    wallpaperId: 'default',
+  },
+  {
     path: '/usr/share/backgrounds/furryties/default.jpg',
     name: 'default.jpg',
     dir: '/usr/share/backgrounds/furryties',
     kind: 'image',
     size: '673 KiB',
-    summary: 'Default FurrytiesOS wallpaper (Alpine Twilight Overlook)',
-    wallpaperId: 'default',
+    summary: 'Static fallback wallpaper (Alpine Twilight Overlook)',
+    wallpaperId: 'default-static',
   },
   {
     path: '/usr/share/backgrounds/furryties/furryties-01.jpg',
@@ -111,6 +146,23 @@ export const VIRTUAL_FILES: VirtualFileEntry[] = [
     size: '865 KiB',
     summary: 'Bundled wallpaper (Autumn Larch Conservatory)',
     wallpaperId: 'furryties-02',
+  },
+  {
+    path: '/home/furryties/.config/furryties/theme.toml',
+    name: 'theme.toml',
+    dir: '/home/furryties/.config/furryties',
+    kind: 'config',
+    size: '258 B',
+    summary: 'Default live video wallpaper & Matugen HCT extraction settings',
+    content: `# FurrytiesOS Default Theme & Dynamic Matugen Configuration
+wallpaper = "/usr/share/backgrounds/furryties/default.mp4"
+wallpaper_dir = "/usr/share/backgrounds/furryties"
+wallpaper_mode = "video"
+loop_video = true
+video_fps = 30
+dark_mode = true
+extract_seed_from_wallpaper = true
+fit = "fill"`,
   },
   {
     path: '/etc/os-release',
@@ -159,20 +211,6 @@ if [[ -z "\${DISPLAY:-}" && -z "\${WAYLAND_DISPLAY:-}" && "\${XDG_VTNR:-}" == "1
 
     exec /usr/local/bin/furryties-session
 fi`,
-  },
-  {
-    path: '/home/furryties/.config/furryties/theme.toml',
-    name: 'theme.toml',
-    dir: '/home/furryties/.config/furryties',
-    kind: 'config',
-    size: '198 B',
-    summary: 'Default wallpaper & Matugen HCT extraction settings',
-    content: `wallpaper = "/usr/share/backgrounds/furryties/default.jpg"
-wallpaper_dir = "/usr/share/backgrounds/furryties"
-dark_mode = true
-extract_seed_from_wallpaper = true
-scheme_variant = "tonal-spot"
-contrast = "standard"`,
   },
   {
     path: '/etc/systemd/system/furrytiesd.service',

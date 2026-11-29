@@ -104,8 +104,21 @@ export function App() {
   const [bootOverlayOpen, setBootOverlayOpen] = useState(false);
   const [notifications, setNotifications] = useState<OsNotification[]>([]);
   const [wallpaperFailed, setWallpaperFailed] = useState(false);
+  const [videoPaused, setVideoPaused] = useState(false);
 
   const zCounter = useRef(25);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const isOccluded = useMemo(
+    () =>
+      locked ||
+      (Object.values(windows) as WindowState[]).some(
+        (w) => w.workspace === activeWorkspace && w.isOpen && !w.isMinimized && w.isMaximized
+      ),
+    [locked, windows, activeWorkspace]
+  );
+
+  const effectiveVideoPaused = videoPaused || isOccluded;
 
   const palette = useMemo(
     () => buildMatugenPalette(seedHex, uniforms.opacity, activeWallpaper.accentLabel),
@@ -124,17 +137,31 @@ export function App() {
     root.style.setProperty('--glass-radius', `${uniforms.cornerRadiusPx}px`);
   }, [palette, uniforms.blurPx, uniforms.cornerRadiusPx]);
 
-  // Extract real dominant Matugen seed from active wallpaper image
+  // Extract real dominant Matugen seed from active wallpaper image or video poster frame
   useEffect(() => {
     if (!uniforms.autoExtractMatugen) return;
     let cancelled = false;
-    extractSeedFromImageUrl(activeWallpaper.assetUrl, activeWallpaper.fallbackSeed).then((hex) => {
+    const sampleUrl = activeWallpaper.posterUrl ?? activeWallpaper.assetUrl;
+    extractSeedFromImageUrl(sampleUrl, activeWallpaper.fallbackSeed).then((hex) => {
       if (!cancelled) setSeedHex(hex);
     });
     return () => {
       cancelled = true;
     };
   }, [activeWallpaper, uniforms.autoExtractMatugen]);
+
+  // Pause/resume live video element when occluded by maximized window, lockscreen, or user command
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || activeWallpaper.kind !== 'video') return;
+    if (effectiveVideoPaused) {
+      el.pause();
+    } else {
+      el.play().catch(() => {
+        // Ignore autoplay promise rejection if browser defers playback until interaction
+      });
+    }
+  }, [effectiveVideoPaused, activeWallpaper]);
 
   const pushNotification = useCallback((title: string, body: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -236,16 +263,31 @@ export function App() {
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-slate-950 select-none">
-      {/* Aspect-fill Wallpaper Layer with graceful gradient fallback */}
+      {/* Aspect-fill Live Video / Image Wallpaper Layer with graceful fallback */}
       <div className="fixed inset-0 z-0">
         {!wallpaperFailed ? (
-          <img
-            src={activeWallpaper.assetUrl}
-            alt={activeWallpaper.title}
-            referrerPolicy="no-referrer"
-            onError={() => setWallpaperFailed(true)}
-            className="w-full h-full object-cover object-center transition-opacity duration-500"
-          />
+          activeWallpaper.kind === 'video' ? (
+            <video
+              ref={videoRef}
+              key={activeWallpaper.assetUrl}
+              src={activeWallpaper.assetUrl}
+              poster={activeWallpaper.posterUrl}
+              autoPlay
+              loop
+              muted
+              playsInline
+              onError={() => setWallpaperFailed(true)}
+              className="w-full h-full object-cover object-center transition-opacity duration-500"
+            />
+          ) : (
+            <img
+              src={activeWallpaper.assetUrl}
+              alt={activeWallpaper.title}
+              referrerPolicy="no-referrer"
+              onError={() => setWallpaperFailed(true)}
+              className="w-full h-full object-cover object-center transition-opacity duration-500"
+            />
+          )
         ) : (
           <div
             className="w-full h-full"
@@ -334,6 +376,19 @@ export function App() {
                   uniforms={uniforms}
                   profile={profile}
                   graphicsMode={graphicsMode}
+                  videoPaused={videoPaused}
+                  onToggleVideoPaused={() => {
+                    setVideoPaused((prev) => {
+                      const next = !prev;
+                      pushNotification(
+                        next ? 'Live Wallpaper Paused' : 'Live Wallpaper Resumed',
+                        next
+                          ? 'furryties-compositor halted ffmpeg frame decode'
+                          : 'furryties-compositor resumed looping RGBA stream'
+                      );
+                      return next;
+                    });
+                  }}
                   onSelectWallpaper={handleSelectWallpaper}
                   onUpdateUniforms={(patch) =>
                     setUniforms((prev) => ({ ...prev, ...patch }))
@@ -350,7 +405,9 @@ export function App() {
                   profile={profile}
                   graphicsMode={graphicsMode}
                   activeWorkspace={activeWorkspace}
+                  videoPaused={effectiveVideoPaused}
                   onSelectWallpaper={handleSelectWallpaper}
+                  onSetVideoPaused={setVideoPaused}
                   onManualSeedChange={handleManualSeedChange}
                   onSetProfile={handleSetProfile}
                   onNotify={pushNotification}

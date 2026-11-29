@@ -25,8 +25,8 @@ export const FilesApp: React.FC<FilesAppProps> = ({
 
   const filteredFiles =
     section === 'wallpapers'
-      ? VIRTUAL_FILES.filter((f) => f.kind === 'image')
-      : VIRTUAL_FILES.filter((f) => f.kind !== 'image');
+      ? VIRTUAL_FILES.filter((f) => f.kind === 'image' || f.kind === 'video')
+      : VIRTUAL_FILES.filter((f) => f.kind !== 'image' && f.kind !== 'video');
 
   const previewWallpaper = selectedFile.wallpaperId
     ? BUNDLED_WALLPAPERS.find((w) => w.id === selectedFile.wallpaperId)
@@ -51,7 +51,7 @@ export const FilesApp: React.FC<FilesAppProps> = ({
               onClick={() => {
                 setSection(id);
                 if (id === 'wallpapers') setSelectedFile(VIRTUAL_FILES[0]);
-                if (id === 'boot-config') setSelectedFile(VIRTUAL_FILES[3]);
+                if (id === 'boot-config') setSelectedFile(VIRTUAL_FILES[4]);
               }}
               className={`px-3 py-2.5 rounded-lg text-left text-xs font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0 ${
                 active
@@ -157,13 +157,33 @@ export const FilesApp: React.FC<FilesAppProps> = ({
 
             {previewWallpaper ? (
               <div className="space-y-3">
-                <div className="aspect-video rounded-xl overflow-hidden border border-white/15 bg-slate-900">
-                  <img
-                    src={previewWallpaper.assetUrl}
-                    alt={previewWallpaper.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
+                <div className="relative aspect-video rounded-xl overflow-hidden border border-white/15 bg-slate-900">
+                  {previewWallpaper.kind === 'video' ? (
+                    <video
+                      src={previewWallpaper.assetUrl}
+                      poster={previewWallpaper.posterUrl}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <img
+                      src={previewWallpaper.assetUrl}
+                      alt={previewWallpaper.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  )}
+                  {previewWallpaper.kind === 'video' && (
+                    <span
+                      className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded text-[10px] font-mono font-semibold tracking-wider text-slate-950"
+                      style={{ backgroundColor: palette.primary }}
+                    >
+                      LIVE VIDEO
+                    </span>
+                  )}
                 </div>
                 <div className="text-xs text-slate-300 flex items-center gap-2">
                   <span className="font-medium text-white">{previewWallpaper.title}</span>

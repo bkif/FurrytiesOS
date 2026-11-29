@@ -283,7 +283,30 @@ fn test_wallpaper_discovery_and_one_click_matugen_switch() {
     let req = app.handle_action(&action).expect("wallpaper action emits IPC request");
     assert!(matches!(req, furryties_ipc::protocol::Request::SetWallpaper(ref p) if p == &wp_path));
     assert_eq!(app.settings.appearance.wallpaper.as_ref(), Some(&wp_path));
+    assert_eq!(app.settings.appearance.wallpaper_mode, "image");
     assert!(app.theme.primary.starts_with('#'));
+
+    // Live video wallpaper + sibling poster sidecar should show LIVE badge and skip sidecar duplicate
+    let vid_path = dir.join("default.mp4");
+    let poster_path = dir.join("default-poster.png");
+    std::fs::write(&vid_path, b"mp4-placeholder").expect("write video stub");
+    img.save(&poster_path).expect("save video poster");
+
+    let gallery_with_video = app.available_wallpapers();
+    assert_eq!(gallery_with_video.len(), 2);
+    assert_eq!(gallery_with_video[0].label, "default.mp4");
+    assert!(gallery_with_video[0].is_video);
+    assert_eq!(gallery_with_video[0].badge.as_deref(), Some("LIVE"));
+    assert_eq!(gallery_with_video[0].poster_path.as_deref(), Some(poster_path.as_path()));
+    assert_eq!((gallery_with_video[0].width, gallery_with_video[0].height), (16, 9));
+
+    let vid_action = format!("settings.wallpaper.select:{}", vid_path.display());
+    let vid_req = app
+        .handle_action(&vid_action)
+        .expect("video wallpaper action emits IPC request");
+    assert!(matches!(vid_req, furryties_ipc::protocol::Request::SetWallpaper(ref p) if p == &vid_path));
+    assert_eq!(app.settings.appearance.wallpaper_mode, "video");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+

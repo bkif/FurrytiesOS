@@ -70,7 +70,7 @@ pub async fn execute(cli: Cli) -> Result<String> {
             )
             .await
         }
-        Command::Wallpaper { path } => desktop::cmd_wallpaper(&ctx, path).await,
+        Command::Wallpaper { action } => desktop::cmd_wallpaper(&ctx, action).await,
         Command::Notify {
             title,
             body,

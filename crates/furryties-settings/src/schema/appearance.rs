@@ -78,6 +78,18 @@ fn default_wallpaper_dir() -> PathBuf {
     PathBuf::from(furryties_theme::DEFAULT_WALLPAPER_DIR)
 }
 
+fn default_wallpaper_mode() -> String {
+    "video".to_string()
+}
+
+fn default_loop_video() -> bool {
+    true
+}
+
+fn default_video_fps() -> u32 {
+    30
+}
+
 /// Complete Appearance & Liquid Glass settings section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceSettings {
@@ -88,6 +100,12 @@ pub struct AppearanceSettings {
     pub wallpaper: Option<PathBuf>,
     #[serde(default = "default_wallpaper_dir")]
     pub wallpaper_dir: PathBuf,
+    #[serde(default = "default_wallpaper_mode")]
+    pub wallpaper_mode: String,
+    #[serde(default = "default_loop_video")]
+    pub loop_video: bool,
+    #[serde(default = "default_video_fps")]
+    pub video_fps: u32,
     pub extract_seed_from_wallpaper: bool,
     pub ui_font_family: String,
     pub mono_font_family: String,
@@ -110,6 +128,9 @@ impl Default for AppearanceSettings {
             contrast: ContrastSetting::Standard,
             wallpaper: Some(PathBuf::from(furryties_theme::DEFAULT_WALLPAPER_PATH)),
             wallpaper_dir: default_wallpaper_dir(),
+            wallpaper_mode: default_wallpaper_mode(),
+            loop_video: default_loop_video(),
+            video_fps: default_video_fps(),
             extract_seed_from_wallpaper: true,
             ui_font_family: "Plus Jakarta Sans".to_string(),
             mono_font_family: "JetBrains Mono".to_string(),
@@ -146,6 +167,10 @@ impl AppearanceSettings {
         self.glass.corner_radius = self.glass.corner_radius.clamp(0.0, 48.0);
         self.glass.specular_rim_rgba[3] = self.glass.specular_rim_rgba[3].clamp(0.0, 1.0);
         self.glass_noise_grain = self.glass_noise_grain.clamp(0.0, 0.15);
+        self.video_fps = self.video_fps.clamp(1, 60);
+        if self.wallpaper_mode != "video" && self.wallpaper_mode != "image" {
+            self.wallpaper_mode = "video".to_string();
+        }
     }
 
     pub fn apply_glass_patch(&mut self, patch: &GlassParamsUpdate) {
@@ -181,6 +206,12 @@ impl AppearanceSettings {
             "wallpaper_dir".into(),
             SettingValue::Text(self.wallpaper_dir.display().to_string()),
         );
+        m.insert(
+            "wallpaper_mode".into(),
+            SettingValue::Text(self.wallpaper_mode.clone()),
+        );
+        m.insert("loop_video".into(), SettingValue::Bool(self.loop_video));
+        m.insert("video_fps".into(), SettingValue::Int(self.video_fps as i64));
         m.insert(
             "ui_font_family".into(),
             SettingValue::Text(self.ui_font_family.clone()),
@@ -258,6 +289,11 @@ impl AppearanceSettings {
                 ("wallpaper_dir", SettingValue::Text(s)) if !s.trim().is_empty() => {
                     self.wallpaper_dir = PathBuf::from(s.trim());
                 }
+                ("wallpaper_mode", SettingValue::Text(s)) if !s.trim().is_empty() => {
+                    self.wallpaper_mode = s.trim().to_ascii_lowercase();
+                }
+                ("loop_video", SettingValue::Bool(b)) => self.loop_video = *b,
+                ("video_fps", SettingValue::Int(fps)) => self.video_fps = (*fps).clamp(1, 60) as u32,
                 ("ui_font_family", SettingValue::Text(s)) if !s.trim().is_empty() => {
                     self.ui_font_family = s.trim().to_string();
                 }

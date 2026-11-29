@@ -27,12 +27,16 @@ pub struct WallpaperUvCrop {
     pub dst: Rect,
 }
 
-/// Manages active and previous wallpaper paths with spring-driven cross-fade and slideshow.
+/// Manages active and previous wallpaper paths (both looping video and static images)
+/// with spring-driven cross-fade, poster frame-0 decoding, and slideshow support.
 #[derive(Debug, Clone)]
 pub struct WallpaperSurface {
     pub current: Option<PathBuf>,
     pub previous: Option<PathBuf>,
     pub decoded: Option<DecodedWallpaperTexture>,
+    pub poster_path: Option<PathBuf>,
+    pub is_video: bool,
+    pub video_paused: bool,
     pub procedural_fallback: bool,
     pub fit: WallpaperFit,
     pub fade: Spring1D,
@@ -43,8 +47,8 @@ pub struct WallpaperSurface {
     pub dim_factor: f32,
 }
 
-/// Default bundled FurrytiesOS furry wallpaper path.
-pub const DEFAULT_WALLPAPER_PATH: &str = "/usr/share/backgrounds/furryties/default.jpg";
+/// Default bundled FurrytiesOS looping video live wallpaper path.
+pub const DEFAULT_WALLPAPER_PATH: &str = "/usr/share/backgrounds/furryties/default.mp4";
 
 /// Default bundled wallpaper gallery directory.
 pub const DEFAULT_WALLPAPER_DIR: &str = "/usr/share/backgrounds/furryties";
@@ -61,11 +65,25 @@ pub struct DecodedWallpaperTexture {
 impl WallpaperSurface {
     pub fn new() -> Self {
         let initial = Self::resolve_or_default(None);
+        let is_video = initial
+            .as_deref()
+            .map(furryties_theme::is_video_wallpaper_ext)
+            .unwrap_or(false);
+        let poster_path = initial.as_deref().and_then(|p| {
+            if furryties_theme::is_video_wallpaper_ext(p) {
+                furryties_theme::resolve_or_extract_video_poster(p).ok()
+            } else {
+                None
+            }
+        });
         let procedural_fallback = initial.is_none();
         Self {
             current: initial,
             previous: None,
             decoded: None,
+            poster_path,
+            is_video,
+            video_paused: false,
             procedural_fallback,
             fit: WallpaperFit::Fill,
             fade: Spring1D::new(1.0, SpringConfig::FLUID),
@@ -77,7 +95,7 @@ impl WallpaperSurface {
         }
     }
 
-    /// Discovers bundled PNG/JPEG/WebP wallpapers in `/usr/share/backgrounds/furryties`
+    /// Discovers bundled video and image wallpapers in `/usr/share/backgrounds/furryties`
     /// (falling back to repository `assets/wallpapers` during local development).
     pub fn discover_bundled_wallpapers() -> Vec<PathBuf> {
         let system_wallpapers =
@@ -88,7 +106,7 @@ impl WallpaperSurface {
         furryties_theme::discover_wallpapers(std::path::Path::new("assets/wallpapers"))
     }
 
-    /// Resolves a requested wallpaper path with graceful fallback to the bundled default image.
+    /// Resolves a requested wallpaper path with graceful fallback to the bundled default media.
     pub fn resolve_or_default(requested: Option<&std::path::Path>) -> Option<PathBuf> {
         if let Some(p) = requested {
             if p.is_file() {
@@ -102,49 +120,66 @@ impl WallpaperSurface {
         if bundled.is_file() {
             return Some(bundled);
         }
+        let bundled_static = PathBuf::from(furryties_theme::DEFAULT_STATIC_WALLPAPER_PATH);
+        if bundled_static.is_file() {
+            return Some(bundled_static);
+        }
         None
     }
 
-    /// Decodes a PNG, JPEG, or WebP wallpaper into RGBA8 pixels for GPU or `llvmpipe` upload.
+    /// Decodes a static PNG/JPEG/WebP wallpaper or the instant frame-0 poster of a video
+    /// wallpaper into RGBA8 pixels for GPU or `llvmpipe` upload.
     /// If `requested` is missing or corrupt, falls back to the bundled default wallpaper.
-    /// Returns `None` only when no readable image exists on disk (triggering shader gradient fallback).
+    /// Returns `None` only when no readable media exists on disk (triggering shader gradient fallback).
     pub fn decode_rgba(requested: Option<&std::path::Path>) -> Option<DecodedWallpaperTexture> {
+        let decode_one = |p: &std::path::Path| -> Option<DecodedWallpaperTexture> {
+            if !p.is_file() {
+                return None;
+            }
+            let image_path = if furryties_theme::is_video_wallpaper_ext(p) {
+                furryties_theme::resolve_or_extract_video_poster(p).ok()?
+            } else {
+                p.to_path_buf()
+            };
+            let img = image::open(&image_path).ok()?.to_rgba8();
+            let (width, height) = img.dimensions();
+            Some(DecodedWallpaperTexture {
+                width,
+                height,
+                rgba: img.into_raw(),
+                source_path: p.to_path_buf(),
+            })
+        };
+
         if let Some(p) = requested {
-            if p.is_file() {
-                if let Ok(img) = image::open(p) {
-                    let rgba = img.to_rgba8();
-                    let (width, height) = rgba.dimensions();
-                    return Some(DecodedWallpaperTexture {
-                        width,
-                        height,
-                        rgba: rgba.into_raw(),
-                        source_path: p.to_path_buf(),
-                    });
-                }
+            if let Some(tex) = decode_one(p) {
+                return Some(tex);
             }
         }
         let fallback_path = Self::resolve_or_default(None)?;
-        let img = image::open(&fallback_path).ok()?.to_rgba8();
-        let (width, height) = img.dimensions();
-        Some(DecodedWallpaperTexture {
-            width,
-            height,
-            rgba: img.into_raw(),
-            source_path: fallback_path,
-        })
+        decode_one(&fallback_path)
     }
 
     /// Loads and decodes the active or bundled default FurrytiesOS wallpaper into memory.
-    /// Falls back to procedural gradient mode only if no readable image exists on disk.
+    /// For video wallpapers, decodes the poster frame for instant frame-0 presentation.
     pub fn load_default_wallpaper(&mut self) -> bool {
         let decoded = Self::decode_rgba(self.current.as_deref());
         if let Some(tex) = decoded {
-            self.current = Some(tex.source_path.clone());
+            let src = tex.source_path.clone();
+            self.is_video = furryties_theme::is_video_wallpaper_ext(&src);
+            self.poster_path = if self.is_video {
+                furryties_theme::resolve_or_extract_video_poster(&src).ok()
+            } else {
+                None
+            };
+            self.current = Some(src);
             self.decoded = Some(tex);
             self.procedural_fallback = false;
             true
         } else {
             self.decoded = None;
+            self.is_video = false;
+            self.poster_path = None;
             self.procedural_fallback = true;
             false
         }
@@ -160,12 +195,22 @@ impl WallpaperSurface {
             .as_ref()
             .map(|d| d.source_path.clone())
             .unwrap_or(path);
+        self.is_video = furryties_theme::is_video_wallpaper_ext(&effective_path);
+        self.poster_path = if self.is_video {
+            furryties_theme::resolve_or_extract_video_poster(&effective_path).ok()
+        } else {
+            None
+        };
         self.procedural_fallback = decoded.is_none();
         self.decoded = decoded;
         self.current = Some(effective_path);
         self.fade = Spring1D::new(0.0, SpringConfig::FLUID);
         self.fade.set_target(1.0);
         self.slideshow_elapsed_secs = 0.0;
+    }
+
+    pub fn set_video_paused(&mut self, paused: bool) {
+        self.video_paused = paused;
     }
 
     pub fn set_playlist(&mut self, paths: Vec<PathBuf>, interval_secs: Option<f32>) {

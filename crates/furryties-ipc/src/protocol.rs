@@ -122,6 +122,8 @@ pub enum CompositorAction {
     ToggleAiDrawer,
     ReloadConfig,
     SetOutputScale { output: String, scale_millis: u32 },
+    PauseWallpaper,
+    ResumeWallpaper,
 }
 
 /// Client-to-server RPC request.

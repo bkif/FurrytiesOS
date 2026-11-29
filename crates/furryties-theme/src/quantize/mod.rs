@@ -119,15 +119,27 @@ pub fn extract_top_seeds_from_image(img: &DynamicImage, desired: usize) -> Vec<S
     quantize_image(img, 128, &cfg).ranked_seeds
 }
 
-/// Loads an image from disk and extracts its dominant perceptual seed color.
+/// Loads an image (or representative poster frame for a video wallpaper) from disk
+/// and extracts its dominant perceptual seed color.
 pub fn extract_seed_from_path(path: &Path) -> Result<Srgb> {
-    let img = image::open(path)?;
+    let effective = if crate::is_video_wallpaper_ext(path) {
+        crate::resolve_or_extract_video_poster(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let img = image::open(&effective)?;
     Ok(extract_seed_from_image(&img))
 }
 
-/// Loads an image from disk and returns the full [`QuantizeReport`].
+/// Loads an image (or representative poster frame for a video wallpaper) from disk
+/// and returns the full [`QuantizeReport`].
 pub fn quantize_path(path: &Path, max_colors: usize) -> Result<QuantizeReport> {
-    let img = image::open(path)?;
+    let effective = if crate::is_video_wallpaper_ext(path) {
+        crate::resolve_or_extract_video_poster(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let img = image::open(&effective)?;
     Ok(quantize_image(&img, max_colors, &ScoreConfig::default()))
 }
 

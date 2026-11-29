@@ -2,6 +2,9 @@
 //! UV crop computation, GLSL ES 3.00 / WGSL textured shaders, and procedural gradient
 //! fallback for both hardware GPU and `llvmpipe` software GL modes.
 
+use crate::video_wallpaper::{
+    detect_software_or_vm_mode, is_video_wallpaper, VideoWallpaperEngine,
+};
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
@@ -91,7 +94,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Decoded RGBA8 wallpaper texture ready for OpenGL ES 3.0 (`glTexImage2D`) or `wgpu` upload.
+/// GPU texture upload mode selected for the latest wallpaper frame.
+///
+/// Streaming video frames with unchanged dimensions use [`TextureUploadKind::SubImageUpdate`]
+/// (`glTexSubImage2D` / `wgpu::Queue::write_texture`) to avoid reallocating the GPU texture
+/// every frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureUploadKind {
+    None,
+    FullRealloc,
+    SubImageUpdate,
+}
+
+/// Decoded RGBA8 wallpaper texture ready for OpenGL ES 3.0 (`glTexImage2D` / `glTexSubImage2D`)
+/// or `wgpu` (`queue.write_texture`) upload.
 #[derive(Debug, Clone)]
 pub struct WallpaperTextureData {
     pub width: u32,
@@ -102,9 +118,26 @@ pub struct WallpaperTextureData {
 }
 
 impl WallpaperTextureData {
-    /// Decodes a PNG, JPEG, or WebP wallpaper file into tightly-packed RGBA8 pixels.
+    /// Decodes a static PNG/JPEG/WebP wallpaper or the instant frame-0 poster of a video
+    /// wallpaper into tightly-packed RGBA8 pixels.
     pub fn decode_from_path(path: &Path) -> Option<Self> {
-        match image::open(path) {
+        let decode_target = if is_video_wallpaper(path) {
+            match furryties_theme::resolve_or_extract_video_poster(path) {
+                Ok(poster) => poster,
+                Err(err) => {
+                    warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "failed to resolve poster frame for video wallpaper"
+                    );
+                    return None;
+                }
+            }
+        } else {
+            path.to_path_buf()
+        };
+
+        match image::open(&decode_target) {
             Ok(img) => {
                 let rgba_img = img.to_rgba8();
                 let (width, height) = rgba_img.dimensions();
@@ -120,14 +153,18 @@ impl WallpaperTextureData {
                 })
             }
             Err(err) => {
-                warn!(path = %path.display(), error = %err, "failed to decode wallpaper image");
+                warn!(
+                    path = %decode_target.display(),
+                    error = %err,
+                    "failed to decode wallpaper image"
+                );
                 None
             }
         }
     }
 
     /// Generates a lightweight procedural twilight-obsidian fallback texture when no
-    /// image exists on disk.
+    /// image or video poster exists on disk.
     pub fn procedural_fallback() -> Self {
         let width = 64u32;
         let height = 36u32;
@@ -152,25 +189,38 @@ impl WallpaperTextureData {
         }
     }
 
-    /// Loads `custom` if readable, else falls back to `/usr/share/backgrounds/furryties/default.jpg`
-    /// (or configured `theme.toml` wallpaper), and finally to a procedural gradient if absent.
+    /// Loads `custom` if readable, else falls back to `/usr/share/backgrounds/furryties/default.mp4`
+    /// (or configured `theme.toml` / static `default.jpg`), and finally to a procedural gradient.
     pub fn load_with_fallback(custom: Option<&Path>) -> Self {
         if let Some(p) = custom {
             if let Some(decoded) = Self::decode_from_path(p) {
-                info!(path = %p.display(), w = decoded.width, h = decoded.height, "loaded custom wallpaper texture");
+                info!(
+                    path = %p.display(),
+                    w = decoded.width,
+                    h = decoded.height,
+                    "loaded custom wallpaper texture"
+                );
                 return decoded;
             }
-            warn!(path = %p.display(), "custom wallpaper unreadable; falling back to default FurrytiesOS wallpaper");
+            warn!(
+                path = %p.display(),
+                "custom wallpaper unreadable; falling back to default FurrytiesOS wallpaper"
+            );
         }
 
         if let Some(default_wp) = furryties_theme::resolve_default_wallpaper_path() {
             if let Some(decoded) = Self::decode_from_path(&default_wp) {
-                info!(path = %default_wp.display(), w = decoded.width, h = decoded.height, "loaded default FurrytiesOS wallpaper texture");
+                info!(
+                    path = %default_wp.display(),
+                    w = decoded.width,
+                    h = decoded.height,
+                    "loaded default FurrytiesOS wallpaper texture"
+                );
                 return decoded;
             }
         }
 
-        info!("no wallpaper image found on disk; using procedural shader gradient fallback");
+        info!("no wallpaper media found on disk; using procedural shader gradient fallback");
         Self::procedural_fallback()
     }
 
@@ -202,8 +252,9 @@ pub fn compute_aspect_fill_uv(img_w: f32, img_h: f32, out_w: f32, out_h: f32) ->
     }
 }
 
-/// Compositor background wallpaper render pass rendered behind all Liquid Glass surfaces.
-#[derive(Debug, Clone)]
+/// Compositor background wallpaper render pass rendered behind all Liquid Glass surfaces,
+/// supporting both static images and real-time looping video live wallpapers.
+#[derive(Debug)]
 pub struct WallpaperRenderPass {
     pub texture: WallpaperTextureData,
     pub output_width: u32,
@@ -213,12 +264,51 @@ pub struct WallpaperRenderPass {
     pub vert_src: &'static str,
     pub frag_src: &'static str,
     pub wgsl_src: &'static str,
+    pub video_engine: VideoWallpaperEngine,
+    pub active_video_path: Option<PathBuf>,
+    pub last_upload_kind: TextureUploadKind,
+    pub uploaded_frame_seq: u64,
+    user_paused: bool,
+    occluded: bool,
 }
 
 impl WallpaperRenderPass {
     pub fn new(output_w: u32, output_h: u32, custom_path: Option<&Path>) -> Self {
+        Self::new_with_software_mode(
+            output_w,
+            output_h,
+            custom_path,
+            detect_software_or_vm_mode(),
+        )
+    }
+
+    pub fn new_with_software_mode(
+        output_w: u32,
+        output_h: u32,
+        custom_path: Option<&Path>,
+        software_mode: bool,
+    ) -> Self {
         let texture = WallpaperTextureData::load_with_fallback(custom_path);
         let uv_rect = texture.compute_cover_uv(output_w, output_h);
+        let mut video_engine = VideoWallpaperEngine::new(software_mode);
+        let mut active_video_path = None;
+
+        let candidate_video = custom_path
+            .filter(|p| p.is_file() && is_video_wallpaper(p))
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                texture
+                    .source_path
+                    .clone()
+                    .filter(|p| p.is_file() && is_video_wallpaper(p))
+            });
+
+        if let Some(video_path) = candidate_video {
+            if video_engine.load(&video_path) {
+                active_video_path = Some(video_path);
+            }
+        }
+
         Self {
             texture,
             output_width: output_w.max(1),
@@ -228,16 +318,93 @@ impl WallpaperRenderPass {
             vert_src: WALLPAPER_VERT_SHADER,
             frag_src: WALLPAPER_FRAG_SHADER,
             wgsl_src: WALLPAPER_WGSL,
+            video_engine,
+            active_video_path,
+            last_upload_kind: TextureUploadKind::FullRealloc,
+            uploaded_frame_seq: 0,
+            user_paused: false,
+            occluded: false,
         }
     }
 
-    /// Switches the active background wallpaper, falling back cleanly if unreadable.
+    /// Switches the active background wallpaper (static image or looping video),
+    /// falling back cleanly if unreadable.
     pub fn set_wallpaper(&mut self, path: &Path) -> bool {
+        self.video_engine.stop();
+        self.active_video_path = None;
+
         let loaded = WallpaperTextureData::load_with_fallback(Some(path));
-        let ok = loaded.source_path.as_deref() == Some(path);
+        let mut ok = loaded.source_path.as_deref() == Some(path);
         self.uv_rect = loaded.compute_cover_uv(self.output_width, self.output_height);
         self.texture = loaded;
+        self.last_upload_kind = TextureUploadKind::FullRealloc;
+
+        if path.is_file() && is_video_wallpaper(path) && self.video_engine.load(path) {
+            self.active_video_path = Some(path.to_path_buf());
+            self.sync_video_pause_state();
+            ok = true;
+        }
         ok
+    }
+
+    /// Consumes any newly decoded video frame from [`VideoWallpaperEngine`] into the background
+    /// RGBA texture buffer using [`TextureUploadKind::SubImageUpdate`] when dimensions match
+    /// (zero GPU texture reallocation). Returns `true` when a frame arrived and redraw is needed.
+    pub fn poll_video_frame(&mut self) -> bool {
+        let Some((w, h, seq)) = self.video_engine.take_frame_into(&mut self.texture.rgba) else {
+            return false;
+        };
+
+        if self.texture.width == w
+            && self.texture.height == h
+            && !self.texture.is_procedural_fallback
+        {
+            self.last_upload_kind = TextureUploadKind::SubImageUpdate;
+        } else {
+            self.texture.width = w;
+            self.texture.height = h;
+            self.texture.is_procedural_fallback = false;
+            self.uv_rect = self
+                .texture
+                .compute_cover_uv(self.output_width, self.output_height);
+            self.last_upload_kind = TextureUploadKind::FullRealloc;
+        }
+        self.uploaded_frame_seq = seq;
+        true
+    }
+
+    /// Explicitly pauses live video wallpaper decoding (e.g. via `furryties-ctl wallpaper pause`).
+    pub fn pause_video(&mut self) {
+        self.user_paused = true;
+        self.sync_video_pause_state();
+    }
+
+    /// Explicitly resumes live video wallpaper decoding unless currently occluded.
+    pub fn resume_video(&mut self) {
+        self.user_paused = false;
+        self.sync_video_pause_state();
+    }
+
+    /// Updates automatic occlusion state (opaque fullscreen window or active lockscreen).
+    pub fn set_occluded(&mut self, occluded: bool) {
+        self.occluded = occluded;
+        self.sync_video_pause_state();
+    }
+
+    fn sync_video_pause_state(&self) {
+        if self.user_paused || self.occluded {
+            self.video_engine.pause();
+        } else {
+            self.video_engine.resume();
+        }
+    }
+
+    pub fn is_video_active(&self) -> bool {
+        self.video_engine.is_active()
+    }
+
+    pub fn is_video_paused(&self) -> bool {
+        self.user_paused || self.occluded || self.video_engine.is_paused()
     }
 
     pub fn resize(&mut self, output_w: u32, output_h: u32) {
@@ -276,11 +443,34 @@ mod tests {
 
     #[test]
     fn missing_wallpaper_falls_back_gracefully() {
-        let pass = WallpaperRenderPass::new(1920, 1080, Some(Path::new("/nonexistent/wallpaper.png")));
+        let pass =
+            WallpaperRenderPass::new(1920, 1080, Some(Path::new("/nonexistent/wallpaper.png")));
         assert!(pass.texture.width > 0 && pass.texture.height > 0);
         assert_eq!(
             pass.texture.rgba.len(),
             (pass.texture.width * pass.texture.height * 4) as usize
         );
+    }
+
+    #[test]
+    fn occlusion_and_user_pause_control_video_engine_state() {
+        let mut pass = WallpaperRenderPass::new_with_software_mode(
+            1920,
+            1080,
+            Some(Path::new("/nonexistent/default.mp4")),
+            true,
+        );
+        assert!(!pass.is_video_paused());
+        pass.set_occluded(true);
+        assert!(pass.is_video_paused());
+        pass.set_occluded(false);
+        assert!(!pass.is_video_paused());
+
+        pass.pause_video();
+        assert!(pass.is_video_paused());
+        pass.set_occluded(false);
+        assert!(pass.is_video_paused());
+        pass.resume_video();
+        assert!(!pass.is_video_paused());
     }
 }

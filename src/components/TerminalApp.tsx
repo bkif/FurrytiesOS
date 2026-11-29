@@ -13,7 +13,9 @@ interface TerminalAppProps {
   profile: PerformanceProfile;
   graphicsMode: GraphicsBackendMode;
   activeWorkspace: number;
+  videoPaused: boolean;
   onSelectWallpaper: (wp: WallpaperItem) => void;
+  onSetVideoPaused: (paused: boolean) => void;
   onManualSeedChange: (hex: string) => void;
   onSetProfile: (profile: PerformanceProfile) => void;
   onNotify: (title: string, body: string) => void;
@@ -31,7 +33,9 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
   profile,
   graphicsMode,
   activeWorkspace,
+  videoPaused,
   onSelectWallpaper,
+  onSetVideoPaused,
   onManualSeedChange,
   onSetProfile,
   onNotify,
@@ -91,7 +95,8 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
         { kind: 'out', text: '  furryties-ctl status                  Inspect daemon, GPU & IPC state' },
         { kind: 'out', text: '  furryties-ctl info                    Show OS & bootloader summary' },
         { kind: 'out', text: '  furryties-ctl mode <gaming|dev-ai|silent>' },
-        { kind: 'out', text: '  furryties-ctl wallpaper <default|01|02>' },
+        { kind: 'out', text: '  furryties-ctl wallpaper set <default.mp4|default.jpg|01|02>' },
+        { kind: 'out', text: '  furryties-ctl wallpaper <pause|resume> Control live video wallpaper' },
         { kind: 'out', text: '  furryties-ctl theme --seed <#RRGGBB>  Override Matugen HCT accent' },
         { kind: 'out', text: '  furryties-ctl notify <title> <body>   Send desktop notification' },
         { kind: 'out', text: '  furryties-ctl workspaces              List active Wayland workspaces' },
@@ -155,25 +160,34 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
           out.push({ kind: 'out', text: 'Usage: furryties-ctl mode <gaming|dev-ai|silent>' });
         }
       } else if (sub === 'wallpaper') {
-        const arg = parts[2] ?? '';
-        const found = BUNDLED_WALLPAPERS.find(
-          (w) =>
-            w.id === arg ||
-            w.id.endsWith(arg) ||
-            w.filename === arg ||
-            w.systemPath === arg
-        );
-        if (found) {
-          onSelectWallpaper(found);
-          out.push({
-            kind: 'accent',
-            text: `Applied wallpaper ${found.systemPath} and updated Matugen HCT palette.`,
-          });
+        const subAction = parts[2] ?? '';
+        if (subAction === 'pause') {
+          onSetVideoPaused(true);
+          out.push({ kind: 'accent', text: 'Live video wallpaper paused.' });
+        } else if (subAction === 'resume') {
+          onSetVideoPaused(false);
+          out.push({ kind: 'accent', text: 'Live video wallpaper resumed.' });
         } else {
-          out.push({
-            kind: 'out',
-            text: 'Available wallpapers: default, 01 (furryties-01.jpg), 02 (furryties-02.jpg)',
-          });
+          const arg = subAction === 'set' ? (parts[3] ?? '') : subAction;
+          const found = BUNDLED_WALLPAPERS.find(
+            (w) =>
+              w.id === arg ||
+              w.id.endsWith(arg) ||
+              w.filename === arg ||
+              w.systemPath === arg
+          );
+          if (found) {
+            onSelectWallpaper(found);
+            out.push({
+              kind: 'accent',
+              text: `Applied ${found.kind === 'video' ? 'live video' : 'static'} wallpaper ${found.systemPath} (${videoPaused && found.kind === 'video' ? 'paused' : 'active'}).`,
+            });
+          } else {
+            out.push({
+              kind: 'out',
+              text: 'Usage: furryties-ctl wallpaper <set <default.mp4|default.jpg|01|02> | pause | resume>',
+            });
+          }
         }
       } else if (sub === 'theme' && parts[2] === '--seed' && parts[3]) {
         const hex = parts[3].replace(/^["']|["']$/g, '');

@@ -279,4 +279,23 @@ async fn compositor_state_damage_scene_isolation_and_ipc_dispatch() {
     )
     .await;
     assert_eq!(resp3, Response::Ok);
+
+    // Pause / Resume live video wallpaper over IPC
+    let (resp_pause, _) = dispatch_compositor_request(
+        &state,
+        started,
+        Request::CompositorCommand(CompositorAction::PauseWallpaper),
+    )
+    .await;
+    assert_eq!(resp_pause, Response::Ok);
+    assert!(state.read().await.wallpaper_pass.is_video_paused());
+
+    let (resp_resume, _) = dispatch_compositor_request(
+        &state,
+        started,
+        Request::CompositorCommand(CompositorAction::ResumeWallpaper),
+    )
+    .await;
+    assert_eq!(resp_resume, Response::Ok);
 }
+

@@ -37,6 +37,21 @@ fn cli_parses_all_major_subcommands() {
     let c4 = Cli::try_parse_from(["furryties-ctl", "ai", "ask", "check thermals"]).unwrap();
     assert!(matches!(c4.command, Command::Ai { .. }));
 
+    let c5 = Cli::try_parse_from([
+        "furryties-ctl",
+        "wallpaper",
+        "set",
+        "/usr/share/backgrounds/furryties/default.mp4",
+    ])
+    .unwrap();
+    assert!(matches!(c5.command, Command::Wallpaper { .. }));
+
+    let c6 = Cli::try_parse_from(["furryties-ctl", "wallpaper", "pause"]).unwrap();
+    assert!(matches!(c6.command, Command::Wallpaper { .. }));
+
+    let c7 = Cli::try_parse_from(["furryties-ctl", "wallpaper", "resume"]).unwrap();
+    assert!(matches!(c7.command, Command::Wallpaper { .. }));
+
     assert_eq!(parse_setting_value("true"), SettingValue::Bool(true));
     assert_eq!(parse_setting_value("42"), SettingValue::Int(42));
     assert_eq!(parse_setting_value("1.48"), SettingValue::Float(1.48));

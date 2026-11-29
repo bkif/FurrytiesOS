@@ -1,7 +1,7 @@
 //! Desktop theming, Liquid Glass uniforms, wallpaper, notifications,
 //! workspaces, outputs, and XKB keymap commands for `furryties-ctl`.
 
-use crate::cli::{NotifyUrgencyArg, WorkspaceCommand};
+use crate::cli::{NotifyUrgencyArg, WallpaperCommand, WorkspaceCommand};
 use crate::commands::CommandContext;
 use crate::format::json::{format_json, OutputMode};
 use crate::format::table::{render_grid_table, render_kv_table};
@@ -116,16 +116,79 @@ pub async fn cmd_glass(
     }
 }
 
-pub async fn cmd_wallpaper(ctx: &CommandContext, path: PathBuf) -> Result<String> {
-    IpcClient::oneshot(
-        &ctx.socket,
-        Request::SetWallpaper(path.clone()),
-        WireFormat::Json,
-        ctx.timeout,
-    )
-    .await
-    .context("failed to set wallpaper")?;
-    Ok(format!("Wallpaper updated to {}\n", path.display()))
+pub async fn cmd_wallpaper(ctx: &CommandContext, action: WallpaperCommand) -> Result<String> {
+    let compositor_sock = furryties_ipc::resolve_compositor_socket_path();
+    let using_default_socket = ctx.socket == furryties_ipc::resolve_daemon_socket_path();
+
+    match action {
+        WallpaperCommand::Set { path } => {
+            let kind = if furryties_theme::is_video_wallpaper_ext(&path) {
+                "live video"
+            } else {
+                "static image"
+            };
+            IpcClient::oneshot(
+                &ctx.socket,
+                Request::SetWallpaper(path.clone()),
+                WireFormat::Json,
+                ctx.timeout,
+            )
+            .await
+            .context("failed to set wallpaper")?;
+
+            if using_default_socket && compositor_sock != ctx.socket {
+                let _ = IpcClient::oneshot(
+                    &compositor_sock,
+                    Request::SetWallpaper(path.clone()),
+                    WireFormat::Json,
+                    ctx.timeout,
+                )
+                .await;
+            }
+
+            if ctx.output.is_json() {
+                return format_json(
+                    &serde_json::json!({
+                        "action": "set",
+                        "path": path,
+                        "kind": kind,
+                    }),
+                    ctx.output == OutputMode::JsonCompact,
+                );
+            }
+            Ok(format!("Wallpaper ({kind}) updated to {}\n", path.display()))
+        }
+        WallpaperCommand::Pause => {
+            let req = Request::CompositorCommand(CompositorAction::PauseWallpaper);
+            let target = if using_default_socket && compositor_sock.exists() {
+                &compositor_sock
+            } else {
+                &ctx.socket
+            };
+            let resp = IpcClient::oneshot(target, req, WireFormat::Json, ctx.timeout)
+                .await
+                .context("failed to pause live video wallpaper")?;
+            if ctx.output.is_json() {
+                return format_json(&resp, ctx.output == OutputMode::JsonCompact);
+            }
+            Ok("Live video wallpaper paused.\n".into())
+        }
+        WallpaperCommand::Resume => {
+            let req = Request::CompositorCommand(CompositorAction::ResumeWallpaper);
+            let target = if using_default_socket && compositor_sock.exists() {
+                &compositor_sock
+            } else {
+                &ctx.socket
+            };
+            let resp = IpcClient::oneshot(target, req, WireFormat::Json, ctx.timeout)
+                .await
+                .context("failed to resume live video wallpaper")?;
+            if ctx.output.is_json() {
+                return format_json(&resp, ctx.output == OutputMode::JsonCompact);
+            }
+            Ok("Live video wallpaper resumed.\n".into())
+        }
+    }
 }
 
 pub async fn cmd_notify(

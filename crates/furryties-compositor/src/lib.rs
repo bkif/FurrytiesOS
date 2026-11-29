@@ -9,4 +9,5 @@ pub mod ipc_bridge;
 pub mod layout;
 pub mod render;
 pub mod state;
+pub mod video_wallpaper;
 pub mod wayland;

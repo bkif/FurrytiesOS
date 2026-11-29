@@ -7,10 +7,12 @@ export type GraphicsBackendMode = 'hardware-drm' | 'vm-llvmpipe';
 export interface WallpaperItem {
   id: string;
   filename: string;
+  kind: 'video' | 'image';
   title: string;
   subtitle: string;
   systemPath: string;
   assetUrl: string;
+  posterUrl?: string;
   fallbackSeed: string;
   accentLabel: string;
   resolution: string;
@@ -61,7 +63,7 @@ export interface VirtualFileEntry {
   path: string;
   name: string;
   dir: string;
-  kind: 'image' | 'config' | 'script' | 'crate';
+  kind: 'video' | 'image' | 'config' | 'script' | 'crate';
   size: string;
   summary: string;
   wallpaperId?: string;

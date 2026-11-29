@@ -57,9 +57,9 @@ pub enum Command {
         #[arg(long)]
         detailed: bool,
     },
-    /// Extract or apply a Matugen HCT Material You theme from wallpaper or hex seed.
+    /// Extract or apply a Matugen HCT Material You theme from wallpaper image/video or hex seed.
     Theme {
-        /// Path to a wallpaper image (PNG/JPEG).
+        /// Path to a wallpaper image or video (MP4/WebM/MKV/MOV/GIF/PNG/JPEG/WebP).
         wallpaper: Option<PathBuf>,
         /// Explicit hex seed color (e.g. #6750A4).
         #[arg(long)]
@@ -92,9 +92,10 @@ pub enum Command {
     Mode {
         profile: PerformanceProfile,
     },
-    /// Set desktop wallpaper and trigger live HCT color extraction.
+    /// Set static/video desktop wallpaper or control live video wallpaper playback.
     Wallpaper {
-        path: PathBuf,
+        #[command(subcommand)]
+        action: WallpaperCommand,
     },
     /// Control PipeWire audio sink/source volume and mute state.
     Audio {
@@ -175,6 +176,16 @@ pub enum Command {
     Completions {
         shell: ShellKind,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WallpaperCommand {
+    /// Set desktop wallpaper (video .mp4/.webm/.mkv/.mov/.gif or image .png/.jpg/.webp).
+    Set { path: PathBuf },
+    /// Pause looping video wallpaper decoding.
+    Pause,
+    /// Resume looping video wallpaper decoding.
+    Resume,
 }
 
 #[derive(Debug, Subcommand)]

@@ -124,8 +124,14 @@ impl FurrytiesCompositorState {
             ThemeTokens::default()
         };
         let glass_pass = GlassRenderPass::new(output.width, output.height, theme.glass);
-        let wallpaper_pass =
-            WallpaperRenderPass::new(output.width, output.height, theme.wallpaper.as_deref());
+        let software_mode =
+            backend == BackendKind::Headless || crate::video_wallpaper::detect_software_or_vm_mode();
+        let wallpaper_pass = WallpaperRenderPass::new_with_software_mode(
+            output.width,
+            output.height,
+            theme.wallpaper.as_deref(),
+            software_mode,
+        );
         let damage = DamageTracker::new(output.width, output.height);
         let outputs = OutputManager::new(output.clone());
 
@@ -208,6 +214,7 @@ impl FurrytiesCompositorState {
         if let Some(ws_id) = ws {
             self.retile_workspace(ws_id);
         }
+        self.sync_wallpaper_occlusion();
         self.damage.mark_full_damage();
     }
 
@@ -285,9 +292,34 @@ impl FurrytiesCompositorState {
             }
         }
         self.outputs.sync_vrr(any_fullscreen);
+        if workspace_id == self.active_workspace {
+            self.sync_wallpaper_occlusion();
+        }
+    }
+
+    /// Returns true if an opaque fullscreen window on the active workspace or active lockscreen
+    /// completely occludes the desktop background wallpaper.
+    pub fn is_wallpaper_occluded(&self) -> bool {
+        if self.locked || self.session_lock.is_locked() {
+            return true;
+        }
+        self.windows.iter().any(|w| {
+            w.workspace_id == self.active_workspace
+                && w.fullscreen
+                && !self.scratchpads.is_scratchpad_hidden(w.id)
+        })
+    }
+
+    /// Synchronizes live video wallpaper decoding pause state with fullscreen/lockscreen occlusion.
+    pub fn sync_wallpaper_occlusion(&mut self) {
+        let occluded = self.is_wallpaper_occluded();
+        self.wallpaper_pass.set_occluded(occluded);
     }
 
     pub fn step_animations(&mut self, dt: f32) {
+        if self.wallpaper_pass.poll_video_frame() {
+            self.damage.mark_full_damage();
+        }
         for win in &mut self.windows {
             let before = win.geometry.current();
             let after = win.geometry.step(dt);
@@ -304,16 +336,24 @@ impl FurrytiesCompositorState {
 
     pub fn update_theme(&mut self, theme: ThemeTokens) {
         if let Some(ref wp) = theme.wallpaper {
-            self.wallpaper_pass.set_wallpaper(wp);
+            if self.theme.wallpaper.as_deref() != Some(wp.as_path()) {
+                self.wallpaper_pass.set_wallpaper(wp);
+            }
         }
         self.glass_pass.update_uniforms(theme.glass);
         self.theme = theme;
+        self.sync_wallpaper_occlusion();
         self.damage.mark_full_damage();
     }
 
     pub fn set_wallpaper(&mut self, path: &std::path::Path) -> bool {
         let loaded = self.wallpaper_pass.set_wallpaper(path);
-        self.theme.wallpaper = self.wallpaper_pass.texture.source_path.clone();
+        self.theme.wallpaper = self
+            .wallpaper_pass
+            .active_video_path
+            .clone()
+            .or_else(|| self.wallpaper_pass.texture.source_path.clone());
+        self.sync_wallpaper_occlusion();
         self.damage.mark_full_damage();
         loaded
     }
@@ -363,6 +403,7 @@ impl FurrytiesCompositorState {
                     .rev()
                     .find(|w| w.workspace_id == id && !self.scratchpads.is_scratchpad_hidden(w.id))
                     .map(|w| w.id);
+                self.sync_wallpaper_occlusion();
                 self.damage.mark_full_damage();
             }
             CompositorAction::MoveWindowToWorkspace {
@@ -531,6 +572,7 @@ impl FurrytiesCompositorState {
                     .map(|o| o.name.clone())
                     .collect();
                 let _ = self.session_lock.begin_lock(std::process::id(), &names);
+                self.sync_wallpaper_occlusion();
                 self.damage.mark_full_damage();
             }
             CompositorAction::ToggleLauncher => self.launcher_open = !self.launcher_open,
@@ -550,6 +592,14 @@ impl FurrytiesCompositorState {
                     self.output.scale = scale;
                 }
                 self.retile_workspace(self.active_workspace);
+            }
+            CompositorAction::PauseWallpaper => {
+                self.wallpaper_pass.pause_video();
+            }
+            CompositorAction::ResumeWallpaper => {
+                self.wallpaper_pass.resume_video();
+                self.sync_wallpaper_occlusion();
+                self.damage.mark_full_damage();
             }
             CompositorAction::ReloadConfig
             | CompositorAction::SwitchWorkspace { .. }

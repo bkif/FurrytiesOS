@@ -67,12 +67,22 @@ jobs:
                 libisoburn \
                 pkgconf \
                 libgit2 \
-                openssl
+                openssl \
+                ffmpeg
 
               echo "=== Installing Rust stable toolchain ==="
               rustup default stable
               rustc --version
               cargo --version
+
+              echo "=== Ensuring video wallpaper poster frame exists ==="
+              BG_DIR="archiso-profile/airootfs/usr/share/backgrounds/furryties"
+              if [[ -f "${BG_DIR}/default.mp4" && ! -f "${BG_DIR}/default-poster.png" ]]; then
+                ffmpeg -loglevel error -y -ss 00:00:01 -i "${BG_DIR}/default.mp4" -vframes 1 \
+                  -vf "scale=1920:1080:force_original_aspect_ratio=decrease" "${BG_DIR}/default-poster.png" || \
+                ffmpeg -loglevel error -y -i "${BG_DIR}/default.mp4" -vframes 1 \
+                  -vf "scale=1920:1080:force_original_aspect_ratio=decrease" "${BG_DIR}/default-poster.png"
+              fi
 
               echo "=== Compiling FurrytiesOS workspace (release) ==="
               cargo build --release --workspace

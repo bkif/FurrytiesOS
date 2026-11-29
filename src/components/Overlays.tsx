@@ -285,7 +285,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center p-6">
       <img
-        src={wallpaper.assetUrl}
+        src={wallpaper.posterUrl ?? wallpaper.assetUrl}
         alt={wallpaper.title}
         referrerPolicy="no-referrer"
         className="absolute inset-0 w-full h-full object-cover scale-105 blur-md"
@@ -341,7 +341,7 @@ const BOOT_STEPS = [
   '[  OK  ] Started FurrytiesOS System Telemetry & IPC Daemon (furrytiesd.service)',
   '[  OK  ] Getty tty1 passwordless autologin authenticated user "furryties"',
   '[  OK  ] Verified graphics backend & VM llvmpipe software-GL fallback guard',
-  '[  OK  ] Started furryties-compositor + furryties-shell with default.jpg & Matugen HCT',
+  '[  OK  ] Started furryties-compositor + furryties-shell with default.mp4 live video & Matugen HCT',
 ];
 
 export const BootOverlay: React.FC<BootOverlayProps> = ({ open, graphicsMode, onClose }) => {

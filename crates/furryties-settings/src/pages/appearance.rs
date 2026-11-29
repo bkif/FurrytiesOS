@@ -207,7 +207,7 @@ pub fn build_appearance_page(
     ]
 }
 
-/// Metadata for a bundled FurrytiesOS wallpaper thumbnail preview card.
+/// Metadata for a bundled FurrytiesOS static or live-video wallpaper preview card.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WallpaperThumbnail {
     pub path: std::path::PathBuf,
@@ -215,10 +215,15 @@ pub struct WallpaperThumbnail {
     pub width: u32,
     pub height: u32,
     pub active: bool,
+    pub is_video: bool,
+    pub poster_path: Option<std::path::PathBuf>,
+    pub badge: Option<String>,
 }
 
-/// Discovers bundled wallpapers from `dir` (falling back to repository `assets/wallpapers`
-/// or the default system wallpaper path) and reads real image dimensions for live preview cards.
+/// Discovers bundled video (`.mp4`, `.webm`, `.mkv`, `.mov`, `.gif`) and static image
+/// (`.png`, `.jpg`, `.webp`) wallpapers from `dir` (falling back to repository
+/// `assets/wallpapers` or the default system wallpaper path), resolving poster thumbnails
+/// and dimensions for live preview cards.
 pub fn discover_wallpaper_thumbnails(
     dir: &std::path::Path,
     active: Option<&std::path::Path>,
@@ -236,18 +241,33 @@ pub fn discover_wallpaper_thumbnails(
     entries
         .into_iter()
         .map(|path| {
-            let (width, height) = image::image_dimensions(&path).unwrap_or((0, 0));
+            let is_video = furryties_theme::is_video_wallpaper_ext(&path);
+            let poster_path = if is_video {
+                furryties_theme::resolve_or_extract_video_poster(&path).ok()
+            } else {
+                None
+            };
+            let dims_source = poster_path.as_deref().unwrap_or(path.as_path());
+            let (width, height) = image::image_dimensions(dims_source).unwrap_or((0, 0));
             let label = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "default.jpg".into());
+                .unwrap_or_else(|| "default.mp4".into());
             let is_active = active.map(|a| a == path.as_path()).unwrap_or(false);
+            let badge = if is_video {
+                Some("LIVE".to_string())
+            } else {
+                None
+            };
             WallpaperThumbnail {
                 path,
                 label,
                 width,
                 height,
                 active: is_active,
+                is_video,
+                poster_path,
+                badge,
             }
         })
         .collect()
@@ -267,8 +287,18 @@ fn build_wallpaper_picker_panel(
         .map(|(idx, thumb)| {
             let base_id = 1200 + (idx as u64) * 4;
             let marker = if thumb.active { "● " } else { "" };
+            let badge_prefix = match thumb.badge.as_deref() {
+                Some(b) => format!("[{b}] "),
+                None => String::new(),
+            };
             let dims = if thumb.width > 0 && thumb.height > 0 {
-                format!("{}×{}", thumb.width, thumb.height)
+                if thumb.is_video {
+                    format!("LIVE · {}×{}", thumb.width, thumb.height)
+                } else {
+                    format!("{}×{}", thumb.width, thumb.height)
+                }
+            } else if thumb.is_video {
+                "LIVE Video".into()
             } else {
                 "Bundled".into()
             };
@@ -289,7 +319,7 @@ fn build_wallpaper_picker_panel(
                 Widget::new(
                     base_id + 1,
                     WidgetKind::Label {
-                        text: format!("{marker}{}", thumb.label),
+                        text: format!("{marker}{badge_prefix}{}", thumb.label),
                         font_size: 12.0,
                         color: on_surface,
                     },
