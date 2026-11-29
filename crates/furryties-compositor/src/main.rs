@@ -1,17 +1,19 @@
-//! `furryties-compositor` — FurrytiesOS Wayland compositor with Liquid Glass rendering.
+//! `furryties-compositor` — FurrytiesOS Wayland compositor with Liquid Glass rendering,
+//! DRM/KMS scanout (`KD_GRAPHICS` VT takeover + `vmwgfx` `drmModeDirtyFB` flushing), and
+//! real-time looping video live wallpaper presentation.
 
 use anyhow::Result;
 use clap::Parser;
-use furryties_compositor::backend::drm::DrmBackend;
+use furryties_compositor::backend::drm::{DrmBackend, DrmModesetMode, DrmScanoutSession};
 use furryties_compositor::backend::headless::HeadlessBackend;
 use furryties_compositor::backend::winit::WinitBackend;
 use furryties_compositor::backend::BackendKind;
 use furryties_compositor::ipc_bridge;
 use furryties_compositor::state::FurrytiesCompositorState;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::RwLock;
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Debug, Parser)]
 #[command(name = "furryties-compositor", version, about = "FurrytiesOS Wayland Compositor")]
@@ -43,18 +45,18 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
-    let (kind, output) = if args.headless {
+    let (kind, output, drm_session, software_mode) = if args.headless {
         let h = HeadlessBackend::new("HEADLESS-1", args.width, args.height, 60_000);
-        (BackendKind::Headless, h.output)
+        (BackendKind::Headless, h.output, None, true)
     } else if args.winit
         || std::env::var("DISPLAY").is_ok()
         || std::env::var("WAYLAND_DISPLAY").is_ok()
     {
         let w = WinitBackend::new(args.width, args.height);
-        (BackendKind::Winit, w.output)
+        (BackendKind::Winit, w.output, None, false)
     } else {
         let d = DrmBackend::probe();
-        let out = d.outputs.first().cloned().unwrap_or_default();
+        let fallback_out = d.outputs.first().cloned().unwrap_or_default();
         info!(
             device = %d.primary_node.display(),
             driver = %d.driver_name,
@@ -62,48 +64,139 @@ async fn main() -> Result<()> {
             software_renderer = d.software_renderer,
             "DRM backend probe completed"
         );
-        if d.modeset_mode == furryties_compositor::backend::drm::DrmModesetMode::SoftwareFallback {
-            let h = HeadlessBackend::new(&out.name, args.width, args.height, 60_000);
-            (BackendKind::Headless, h.output)
+        if d.modeset_mode == DrmModesetMode::SoftwareFallback {
+            let h = HeadlessBackend::new(&fallback_out.name, args.width, args.height, 60_000);
+            (BackendKind::Headless, h.output, None, true)
         } else {
-            (BackendKind::Drm, out)
+            match DrmScanoutSession::open(&d) {
+                Ok(session) => {
+                    let real_out = session.output_info();
+                    (BackendKind::Drm, real_out, Some(session), d.software_renderer)
+                }
+                Err(err) => {
+                    warn!(
+                        device = %d.primary_node.display(),
+                        driver = %d.driver_name,
+                        error = %err,
+                        "DRM/KMS scanout activation failed; continuing without direct KMS presentation"
+                    );
+                    (BackendKind::Drm, fallback_out, None, d.software_renderer)
+                }
+            }
         }
     };
 
-    info!(?kind, output = %output.name, "starting furryties-compositor");
+    info!(?kind, output = %output.name, width = output.width, height = output.height, "starting furryties-compositor");
     let state = Arc::new(RwLock::new(FurrytiesCompositorState::new(kind, output)));
     state.write().await.xwayland.mark_ready();
 
-    // 60 Hz animation & live video frame scheduler (wakes immediately on new decoded RGBA frames)
+    let drm_session = Arc::new(Mutex::new(drm_session));
+
+    // Present Frame 0 immediately (poster frame / procedural backdrop) so graphical scanout
+    // replaces tty1 console output without waiting for the first decoded video frame.
+    {
+        let mut st = state.write().await;
+        st.damage.mark_full_damage();
+        let (batch, _stats) = st.build_frame_batch();
+        let _ = st.damage.commit_frame(0);
+        if let Ok(mut guard) = drm_session.lock() {
+            if let Some(sess) = guard.as_mut() {
+                sess.present_frame(&st.wallpaper_pass, &batch, &st.theme);
+            }
+        }
+    }
+
+    // Continuous frame & live video wallpaper scheduler:
+    // - Wakes immediately on every decoded RGBA video frame (`video_redraw.notified()`)
+    // - Ticks at 24 Hz (41 ms) in VM/software mode or 60 Hz (16 ms) on hardware GPUs so
+    //   animations and looping video wallpaper present continuously even with zero input.
     let anim_state = Arc::clone(&state);
+    let anim_drm = Arc::clone(&drm_session);
     let video_redraw = state
         .read()
         .await
         .wallpaper_pass
         .video_engine
         .redraw_notifier();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_millis(16));
+    let tick_ms = if software_mode { 41 } else { 16 };
+    let tick_dt = tick_ms as f32 / 1000.0;
+
+    let render_task = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(tick_ms));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = tick.tick() => {
                     let mut st = anim_state.write().await;
-                    if st.step_animations(1.0 / 60.0) {
-                        let _ = st.build_frame_batch();
+                    let needs_present = st.step_animations(tick_dt);
+                    if needs_present {
+                        let (batch, _stats) = st.build_frame_batch();
                         let _ = st.damage.commit_frame(1);
+                        if let Ok(mut guard) = anim_drm.lock() {
+                            if let Some(sess) = guard.as_mut() {
+                                sess.present_frame(&st.wallpaper_pass, &batch, &st.theme);
+                            }
+                        }
                     }
                 }
                 _ = video_redraw.notified() => {
                     let mut st = anim_state.write().await;
                     if st.wallpaper_pass.poll_video_frame() {
                         st.damage.mark_full_damage();
-                        let _ = st.build_frame_batch();
+                        let (batch, _stats) = st.build_frame_batch();
                         let _ = st.damage.commit_frame(1);
+                        if let Ok(mut guard) = anim_drm.lock() {
+                            if let Some(sess) = guard.as_mut() {
+                                sess.present_frame(&st.wallpaper_pass, &batch, &st.theme);
+                            }
+                        }
                     }
                 }
             }
         }
     });
 
-    ipc_bridge::run_compositor_ipc(state).await
+    // Run IPC server until SIGINT or SIGTERM so `DrmScanoutSession` and `VtGuard` always
+    // drop cleanly and restore `KD_TEXT` + saved CRTC on compositor exit.
+    let ipc_res = run_until_shutdown(state).await;
+
+    render_task.abort();
+    let _ = render_task.await;
+
+    // Deterministically tear down DRM scanout and restore VT to KD_TEXT before exiting.
+    if let Ok(mut guard) = drm_session.lock() {
+        guard.take();
+    }
+
+    ipc_res
+}
+
+async fn run_until_shutdown(state: Arc<RwLock<FurrytiesCompositorState>>) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate())?;
+        tokio::select! {
+            res = ipc_bridge::run_compositor_ipc(state) => res,
+            _ = tokio::signal::ctrl_c() => {
+                info!("received SIGINT; shutting down furryties-compositor cleanly");
+                Ok(())
+            }
+            _ = sigterm.recv() => {
+                info!("received SIGTERM; shutting down furryties-compositor cleanly");
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        tokio::select! {
+            res = ipc_bridge::run_compositor_ipc(state) => res,
+            _ = tokio::signal::ctrl_c() => {
+                info!("received Ctrl-C; shutting down furryties-compositor cleanly");
+                Ok(())
+            }
+        }
+    }
 }

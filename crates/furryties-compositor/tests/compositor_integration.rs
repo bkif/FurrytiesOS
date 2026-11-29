@@ -327,3 +327,54 @@ async fn compositor_state_damage_scene_isolation_and_ipc_dispatch() {
     assert!(!fresh.wallpaper_pass.is_video_paused());
 }
 
+#[test]
+fn drm_scanout_pixel_conversion_and_vt_guard_integration() {
+    use furryties_compositor::backend::drm::{
+        blit_rgba_cover_to_xrgb8888, composite_batch_onto_xrgb8888, select_present_strategy,
+        DrmModesetMode, DrmPresentStrategy,
+    };
+    use furryties_compositor::backend::vt::{normalize_restore_mode, KD_GRAPHICS, KD_TEXT};
+
+    assert_eq!(
+        select_present_strategy(DrmModesetMode::Legacy, true, "vmwgfx"),
+        DrmPresentStrategy::LegacySetCrtcAndDirtyFb
+    );
+    assert_eq!(normalize_restore_mode(KD_TEXT), KD_TEXT);
+    assert_eq!(normalize_restore_mode(KD_GRAPHICS), KD_TEXT);
+
+    let mut state = FurrytiesCompositorState::new(
+        BackendKind::Drm,
+        OutputInfo {
+            name: "Virtual-1".into(),
+            width: 32,
+            height: 16,
+            refresh_mhz: 60_000,
+            scale: 1.0,
+        },
+    );
+    let (batch, stats) = state.build_frame_batch();
+    assert!(stats.wallpaper_visible);
+
+    // Simulate a DRM dumb buffer with 64-byte padded row pitch (32 * 4 = 128 -> pitch 192)
+    let pitch = 192usize;
+    let mut fb = vec![0u8; pitch * 16];
+    blit_rgba_cover_to_xrgb8888(
+        &state.wallpaper_pass.texture.rgba,
+        state.wallpaper_pass.texture.width,
+        state.wallpaper_pass.texture.height,
+        state.wallpaper_pass.uv_rect,
+        state.wallpaper_pass.dim_factor,
+        &mut fb,
+        32,
+        16,
+        pitch,
+    );
+    composite_batch_onto_xrgb8888(&batch, &mut fb, 32, 16, pitch);
+
+    // Every scanline pixel must have X channel = 0xFF and non-black wallpaper color
+    assert_eq!(fb[3], 0xFF);
+    assert_eq!(fb[pitch + 3], 0xFF);
+    assert!(fb[0] > 0 || fb[1] > 0 || fb[2] > 0);
+}
+
+

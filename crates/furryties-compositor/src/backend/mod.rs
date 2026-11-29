@@ -4,6 +4,7 @@
 pub mod drm;
 pub mod headless;
 pub mod output_manager;
+pub mod vt;
 pub mod winit;
 
 /// Selected compositor backend mode.

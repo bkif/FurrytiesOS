@@ -47,6 +47,7 @@ regex = "1"
 git2 = { version = "0.20", default-features = false }
 walkdir = "2"
 dirs = "6"
+libc = "0.2"
 nix = { version = "0.29", features = ["signal", "process", "fs", "user"] }
 furryties-ipc = { path = "crates/furryties-ipc" }
 furryties-theme = { path = "crates/furryties-theme" }
