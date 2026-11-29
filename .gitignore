@@ -5,6 +5,7 @@ target/
 *.sha256
 *.qcow2
 out/
+release-assets/
 work/
 /tmp/
 .DS_Store

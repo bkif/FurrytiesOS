@@ -75,13 +75,27 @@ jobs:
               rustc --version
               cargo --version
 
-              echo "=== Ensuring video wallpaper poster frame exists ==="
+              echo "=== Optimizing ISO video wallpaper copy & ensuring poster frame exists ==="
               BG_DIR="archiso-profile/airootfs/usr/share/backgrounds/furryties"
-              if [[ -f "${BG_DIR}/default.mp4" && ! -f "${BG_DIR}/default-poster.png" ]]; then
-                ffmpeg -loglevel error -y -ss 00:00:01 -i "${BG_DIR}/default.mp4" -vframes 1 \
-                  -vf "scale=1920:1080:force_original_aspect_ratio=decrease" "${BG_DIR}/default-poster.png" || \
-                ffmpeg -loglevel error -y -i "${BG_DIR}/default.mp4" -vframes 1 \
-                  -vf "scale=1920:1080:force_original_aspect_ratio=decrease" "${BG_DIR}/default-poster.png"
+              if [[ -f "${BG_DIR}/default.mp4" ]]; then
+                VID_BYTES="$(stat -c%s "${BG_DIR}/default.mp4")"
+                echo "Staged ISO video size: ${VID_BYTES} bytes"
+                # Keep the ISO video copy lean (<= 20 MiB) without touching assets/wallpapers/
+                if (( VID_BYTES > 20971520 )); then
+                  echo "Transcoding staged ISO video copy to crisp 1080p muted H.264 to save ISO space..."
+                  ffmpeg -loglevel error -y -i "${BG_DIR}/default.mp4" \
+                    -vf "scale=min(1920\,iw):min(1080\,ih):force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2" \
+                    -r 30 -an -c:v libx264 -profile:v main -pix_fmt yuv420p -preset slow -crf 23 -movflags +faststart \
+                    /tmp/default-iso.mp4
+                  mv /tmp/default-iso.mp4 "${BG_DIR}/default.mp4"
+                  ls -lh "${BG_DIR}/default.mp4"
+                fi
+                if [[ ! -f "${BG_DIR}/default-poster.png" ]]; then
+                  ffmpeg -loglevel error -y -ss 00:00:01 -i "${BG_DIR}/default.mp4" -vframes 1 \
+                    -vf "scale=1920:1080:force_original_aspect_ratio=decrease" "${BG_DIR}/default-poster.png" || \
+                  ffmpeg -loglevel error -y -i "${BG_DIR}/default.mp4" -vframes 1 \
+                    -vf "scale=1920:1080:force_original_aspect_ratio=decrease" "${BG_DIR}/default-poster.png"
+                fi
               fi
 
               echo "=== Compiling FurrytiesOS workspace (release) ==="
@@ -100,8 +114,8 @@ jobs:
               chmod 755 "${STAGE_DIR}/furryties-session"
               ls -lh "${STAGE_DIR}"
 
-              echo "=== Reclaiming Rust target/ disk space before mkarchiso ==="
-              rm -rf target
+              echo "=== Reclaiming Rust target/ and pacman cache disk space before mkarchiso ==="
+              rm -rf target /root/.cargo /root/.rustup /var/cache/pacman/pkg/*
               df -h
 
               echo "=== Validating archiso-profile bootloaders and package list ==="
@@ -129,17 +143,92 @@ jobs:
               ls -lh out/
 
               echo "=== Cleaning temporary build directories & restoring ownership ==="
-              rm -rf /tmp/furryties-work
+              rm -rf /tmp/furryties-work /var/cache/pacman/pkg/*
               find "${STAGE_DIR}" -maxdepth 1 -type f -name "furryties*" ! -name "furryties-session" -delete
               chown -R "${HOST_UID}:${HOST_GID}" out
             '
 
-      - name: Verify Generated ISO Artifacts
+      - name: Verify Generated ISO Artifacts & Enforce 2 GiB Release Limit
         run: |
+          set -euo pipefail
           ls -lh out/
           test -n "$(find out -maxdepth 1 -name '*.iso' -print -quit)"
           test -n "$(find out -maxdepth 1 -name '*.sha256' -print -quit)"
+
+          rm -rf release-assets
+          mkdir -p release-assets
+
+          # GitHub Releases hard per-asset limit is 2 GiB (2,147,483,648 bytes).
+          # Auto-split at 1950 MiB (2,044,723,200 bytes) into 1900 MiB chunks as a safety net.
+          SPLIT_THRESHOLD=2044723200
+          GH_HARD_LIMIT=2147483648
+          ISO_SPLIT="false"
+
+          for ISO_FILE in out/*.iso; do
+            ISO_NAME="$(basename "$ISO_FILE")"
+            ISO_BYTES="$(stat -c%s "$ISO_FILE")"
+            ISO_MIB="$(awk -v b="$ISO_BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')"
+            ISO_GIB="$(awk -v b="$ISO_BYTES" 'BEGIN { printf "%.3f", b / 1073741824 }')"
+            echo "Built ISO: ${ISO_NAME} — ${ISO_BYTES} bytes (${ISO_MIB} MiB / ${ISO_GIB} GiB)"
+            ls -lh "$ISO_FILE"
+
+            cp "out/${ISO_NAME}.sha256" "release-assets/${ISO_NAME}.sha256"
+
+            if (( ISO_BYTES >= SPLIT_THRESHOLD )); then
+              echo "::warning::${ISO_NAME} (${ISO_MIB} MiB) is >= 1950 MiB; splitting into 1900 MiB release parts."
+              ISO_SPLIT="true"
+              split -b 1900M -d "$ISO_FILE" "out/${ISO_NAME}.part"
+              (
+                cd out
+                sha256sum "${ISO_NAME}.part"* > "${ISO_NAME}.parts.sha256"
+              )
+              for PART in "out/${ISO_NAME}.part"*; do
+                ln "$PART" "release-assets/$(basename "$PART")" 2>/dev/null || cp "$PART" "release-assets/$(basename "$PART")"
+              done
+              cp "out/${ISO_NAME}.parts.sha256" "release-assets/"
+            else
+              ln "$ISO_FILE" "release-assets/${ISO_NAME}" 2>/dev/null || cp "$ISO_FILE" "release-assets/${ISO_NAME}"
+            fi
+          done
+
+          echo "ISO_SPLIT=${ISO_SPLIT}" >> "$GITHUB_ENV"
+          echo "=== Staged GitHub Release Assets ==="
+          ls -lh release-assets/
           cat out/*.sha256
+
+          # Fail loudly if any staged release asset exceeds GitHub's 2 GiB hard limit
+          for ASSET in release-assets/*; do
+            ASSET_BYTES="$(stat -c%s "$ASSET")"
+            if (( ASSET_BYTES >= GH_HARD_LIMIT )); then
+              echo "::error::Staged release asset $(basename "$ASSET") is ${ASSET_BYTES} bytes (>= 2 GiB GitHub limit)."
+              exit 1
+            fi
+          done
+
+      - name: Upload ISO Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: furryties-os-iso-${{ github.run_number }}
+          path: out/*
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Clean Stale onyx-os-* Release Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ASSETS="$(gh release view latest-iso --json assets -q '.assets[].name' 2>/dev/null || true)"
+          if [[ -n "$ASSETS" ]]; then
+            while IFS= read -r asset; do
+              if [[ "$asset" == onyx-os-* ]]; then
+                echo "Deleting obsolete release asset: ${asset}"
+                gh release delete-asset latest-iso "$asset" --yes || true
+              fi
+            done <<< "$ASSETS"
+          else
+            echo "No existing latest-iso release assets found to clean."
+          fi
 
       - name: Publish ISO & SHA256 to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -148,18 +237,35 @@ jobs:
           name: FurrytiesOS Latest ISO
           prerelease: true
           make_latest: true
+          fail_on_unmatched_files: true
           body: |
             Automated **FurrytiesOS** bootable Arch Linux ISO build (`x86_64`, UEFI `systemd-boot` + BIOS `syslinux`).
 
             - **Commit:** `${{ github.sha }}`
             - **Branch:** `${{ github.ref_name }}`
             - **Workflow Run:** `${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`
+            - **Split Parts Fallback Triggered:** `${{ env.ISO_SPLIT }}`
 
             ### Quick Verification & QEMU Boot
             ```bash
+            # If split .iso.part* files are published, reassemble first:
+            # cat furryties-os-*.iso.part* > furryties-os.iso
             sha256sum -c furryties-os-*.iso.sha256
             ./scripts/run-qemu.sh furryties-os-*.iso
             ```
           files: |
-            out/*.iso
-            out/*.sha256
+            release-assets/*
+
+      - name: Verify ISO Attached to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          RELEASE_ASSETS="$(gh release view latest-iso --json assets -q '.assets[].name')"
+          echo "=== Published Assets on latest-iso ==="
+          echo "$RELEASE_ASSETS"
+          if ! echo "$RELEASE_ASSETS" | grep -Eq '^furryties-os-.*\.iso(\.part00)?$'; then
+            echo "::error::No FurrytiesOS ISO (or .iso.part00) asset found on latest-iso release!"
+            exit 1
+          fi
+
