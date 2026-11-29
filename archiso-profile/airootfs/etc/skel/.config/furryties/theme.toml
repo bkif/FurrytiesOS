@@ -1,0 +1,6 @@
+# FurrytiesOS Default Theme & Dynamic Matugen Configuration
+wallpaper = "/usr/share/backgrounds/furryties/default.jpg"
+wallpaper_dir = "/usr/share/backgrounds/furryties"
+dark_mode = true
+extract_seed_from_wallpaper = true
+fit = "fill"

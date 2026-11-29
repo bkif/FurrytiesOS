@@ -1,0 +1,61 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --matugen-primary: #8ab4f8;
+    --matugen-on-primary: #0b192c;
+    --matugen-surface: rgba(14, 19, 30, 0.68);
+    --matugen-surface-strong: rgba(12, 16, 26, 0.84);
+    --matugen-rim: rgba(255, 255, 255, 0.18);
+    --glass-blur: 24px;
+    --glass-radius: 14px;
+  }
+
+  body {
+    font-family: var(--font-sans);
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.liquid-glass {
+  background: var(--matugen-surface);
+  backdrop-filter: blur(var(--glass-blur)) saturate(145%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(145%);
+  border: 1px solid var(--matugen-rim);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 20px 50px -16px rgba(0, 0, 0, 0.55);
+}
+
+.liquid-glass-strong {
+  background: var(--matugen-surface-strong);
+  backdrop-filter: blur(calc(var(--glass-blur) * 1.15)) saturate(155%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 1.15)) saturate(155%);
+  border: 1px solid var(--matugen-rim);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 24px 64px -18px rgba(0, 0, 0, 0.68);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

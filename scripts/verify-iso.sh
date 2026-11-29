@@ -5,18 +5,18 @@ PROFILE_DIR="${1:-archiso-profile}"
 OUT_DIR="${2:-out}"
 
 REQUIRED_BINS=(
-    onyxd
-    onyx-ctl
-    onyx-compositor
-    onyx-shell
-    onyx-term
-    onyx-files
-    onyx-monitor
-    onyx-setup
-    onyx-code
-    onyx-pkg
-    onyx-settings
-    onyx-ai
+    furrytiesd
+    furryties-ctl
+    furryties-compositor
+    furryties-shell
+    furryties-term
+    furryties-files
+    furryties-monitor
+    furryties-setup
+    furryties-code
+    furryties-pkg
+    furryties-settings
+    furryties-ai
 )
 
 fail() {
@@ -28,21 +28,29 @@ pass() {
     echo "[PASS] $*"
 }
 
-echo "=== Onyx OS ArchISO Profile & Release Verification ==="
+echo "=== FurrytiesOS ArchISO Profile & Release Verification ==="
 
 [[ -d "$PROFILE_DIR" ]] || fail "Profile directory not found: $PROFILE_DIR"
 [[ -f "$PROFILE_DIR/profiledef.sh" ]] || fail "Missing $PROFILE_DIR/profiledef.sh"
 [[ -f "$PROFILE_DIR/packages.x86_64" ]] || fail "Missing $PROFILE_DIR/packages.x86_64"
 [[ -f "$PROFILE_DIR/pacman.conf" ]] || fail "Missing $PROFILE_DIR/pacman.conf"
-[[ -x "$PROFILE_DIR/airootfs/usr/local/bin/onyx-session" ]] || fail "onyx-session missing or not executable"
-pass "Core archiso profile structure present"
+[[ -x "$PROFILE_DIR/airootfs/usr/local/bin/furryties-session" ]] || fail "furryties-session missing or not executable"
+[[ -f "$PROFILE_DIR/airootfs/usr/share/backgrounds/furryties/default.jpg" ]] || fail "Missing bundled default wallpaper"
+[[ -f "$PROFILE_DIR/airootfs/etc/hostname" ]] || fail "Missing /etc/hostname"
+[[ -f "$PROFILE_DIR/airootfs/etc/locale.conf" ]] || fail "Missing /etc/locale.conf"
+[[ -f "$PROFILE_DIR/airootfs/etc/machine-id" ]] || fail "Missing empty /etc/machine-id"
+[[ -f "$PROFILE_DIR/airootfs/etc/systemd/system/getty@tty1.service.d/autologin.conf" ]] || fail "Missing tty1 autologin override"
+[[ -f "$PROFILE_DIR/airootfs/home/furryties/.bash_profile" ]] || fail "Missing furryties .bash_profile"
+[[ -f "$PROFILE_DIR/airootfs/home/furryties/.config/furryties/theme.toml" ]] || fail "Missing furryties theme.toml"
+pass "Core archiso profile structure, wallpapers, firstboot, and autologin configs present"
 
 bash -n "$PROFILE_DIR/profiledef.sh"
-bash -n "$PROFILE_DIR/airootfs/usr/local/bin/onyx-session"
+bash -n "$PROFILE_DIR/airootfs/usr/local/bin/furryties-session"
+bash -n "$PROFILE_DIR/airootfs/home/furryties/.bash_profile"
 pass "Shell syntax verification (bash -n)"
 
 if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck "$PROFILE_DIR/profiledef.sh" "$PROFILE_DIR/airootfs/usr/local/bin/onyx-session"
+    shellcheck "$PROFILE_DIR/profiledef.sh" "$PROFILE_DIR/airootfs/usr/local/bin/furryties-session"
     pass "ShellCheck static analysis clean"
 fi
 
@@ -50,7 +58,7 @@ fi
 for bin in "${REQUIRED_BINS[@]}"; do
     grep -q "/usr/local/bin/${bin}" "$PROFILE_DIR/profiledef.sh" || fail "Missing permission entry for ${bin} in profiledef.sh"
 done
-pass "All ${#REQUIRED_BINS[@]} Onyx OS binaries declared in profiledef.sh"
+pass "All ${#REQUIRED_BINS[@]} FurrytiesOS binaries declared in profiledef.sh"
 
 # Check built release binaries if target/release exists
 if [[ -d target/release ]]; then
@@ -67,7 +75,7 @@ if [[ -d target/release ]]; then
 fi
 
 # Verify ISO image and SHA256 if already generated
-ISO_FILE="${OUT_DIR}/onyx-os-x86_64.iso"
+ISO_FILE="${OUT_DIR}/furryties-os-x86_64.iso"
 if [[ -f "$ISO_FILE" ]]; then
     size_bytes=$(stat -c '%s' "$ISO_FILE")
     if (( size_bytes < 104857600 )); then

@@ -1,27 +1,27 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/onyx-ipc",
-    "crates/onyxd",
-    "crates/onyx-ctl",
-    "crates/onyx-theme",
-    "crates/onyx-ui",
-    "crates/onyx-compositor",
-    "crates/onyx-shell",
-    "crates/onyx-term",
-    "crates/onyx-files",
-    "crates/onyx-monitor",
-    "crates/onyx-setup",
-    "crates/onyx-code",
-    "crates/onyx-pkg",
-    "crates/onyx-settings",
-    "crates/onyx-ai",
+    "crates/furryties-ipc",
+    "crates/furrytiesd",
+    "crates/furryties-ctl",
+    "crates/furryties-theme",
+    "crates/furryties-ui",
+    "crates/furryties-compositor",
+    "crates/furryties-shell",
+    "crates/furryties-term",
+    "crates/furryties-files",
+    "crates/furryties-monitor",
+    "crates/furryties-setup",
+    "crates/furryties-code",
+    "crates/furryties-pkg",
+    "crates/furryties-settings",
+    "crates/furryties-ai",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "LicenseRef-Onyx-OS-Proprietary"
+license = "LicenseRef-FurrytiesOS-Proprietary"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -33,7 +33,7 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 fontdue = "0.9"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -48,6 +48,6 @@ git2 = { version = "0.20", default-features = false }
 walkdir = "2"
 dirs = "6"
 nix = { version = "0.29", features = ["signal", "process", "fs", "user"] }
-onyx-ipc = { path = "crates/onyx-ipc" }
-onyx-theme = { path = "crates/onyx-theme" }
-onyx-ui = { path = "crates/onyx-ui" }
+furryties-ipc = { path = "crates/furryties-ipc" }
+furryties-theme = { path = "crates/furryties-theme" }
+furryties-ui = { path = "crates/furryties-ui" }

@@ -1,0 +1,19 @@
+[package]
+name = "furryties-compositor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+furryties-ipc.workspace = true
+furryties-theme.workspace = true
+furryties-ui.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+clap.workspace = true
+image.workspace = true

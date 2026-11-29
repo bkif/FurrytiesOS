@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ISO_PATH="${1:-out/onyx-os-x86_64.iso}"
-DISK_PATH="${ONYX_QEMU_DISK:-onyx-os-disk.qcow2}"
-DISK_SIZE="${ONYX_QEMU_DISK_SIZE:-40G}"
-RAM_MB="${ONYX_QEMU_RAM:-8192}"
-CPUS="${ONYX_QEMU_CPUS:-4}"
+ISO_PATH="${1:-out/furryties-os-x86_64.iso}"
+DISK_PATH="${FURRYTIES_QEMU_DISK:-furryties-os-disk.qcow2}"
+DISK_SIZE="${FURRYTIES_QEMU_DISK_SIZE:-40G}"
+RAM_MB="${FURRYTIES_QEMU_RAM:-8192}"
+CPUS="${FURRYTIES_QEMU_CPUS:-4}"
 
 find_ovmf_code() {
     local candidates=(
@@ -57,10 +57,10 @@ fi
 
 OVMF_CODE="$(find_ovmf_code || true)"
 OVMF_VARS_SRC="$(find_ovmf_vars || true)"
-OVMF_VARS_LOCAL="${ONYX_OVMF_VARS:-./onyx-ovmf-vars.fd}"
+OVMF_VARS_LOCAL="${FURRYTIES_OVMF_VARS:-./furryties-ovmf-vars.fd}"
 
 QEMU_ARGS=(
-    -name "Onyx OS"
+    -name "FurrytiesOS"
     -machine "type=q35,accel=kvm"
     -enable-kvm
     -cpu host
@@ -93,5 +93,5 @@ else
     echo "Warning: OVMF firmware not found; falling back to legacy BIOS boot." >&2
 fi
 
-echo "Launching Onyx OS in QEMU/KVM..."
+echo "Launching FurrytiesOS in QEMU/KVM..."
 exec qemu-system-x86_64 "${QEMU_ARGS[@]}"

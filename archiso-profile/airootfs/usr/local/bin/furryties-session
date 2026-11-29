@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export XDG_CURRENT_DESKTOP="Furryties"
+export XDG_SESSION_DESKTOP="furryties"
+export XDG_SESSION_TYPE="wayland"
+export MOZ_ENABLE_WAYLAND=1
+export QT_QPA_PLATFORM="wayland;xcb"
+export SDL_VIDEODRIVER="wayland"
+export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-ch}"
+export XKB_DEFAULT_VARIANT="${XKB_DEFAULT_VARIANT:-fr}"
+export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-caps:escape}"
+export RUST_LOG="${RUST_LOG:-info}"
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$XDG_RUNTIME_DIR/furryties"
+chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/furryties"
+
+# VM / software-GL fallback detection (VirtualBox VMSVGA / basic QEMU VGA / nomodeset)
+if [[ -z "${LIBGL_ALWAYS_SOFTWARE:-}" ]]; then
+    _need_sw=0
+    if [[ ! -e /dev/dri/renderD128 ]] || grep -qw "nomodeset" /proc/cmdline 2>/dev/null; then
+        _need_sw=1
+    elif command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet; then
+        _drv=""
+        for _u in /sys/class/drm/card*/device/uevent; do
+            if [[ -r "$_u" ]]; then
+                _drv="$(grep -m1 '^DRIVER=' "$_u" 2>/dev/null | cut -d= -f2 || true)"
+                [[ -n "$_drv" ]] && break
+            fi
+        done
+        case "$_drv" in
+            virtio_gpu|amdgpu|i915|xe|nouveau|nvidia) ;;
+            *) _need_sw=1 ;;
+        esac
+    fi
+    if [[ "$_need_sw" -eq 1 ]]; then
+        export LIBGL_ALWAYS_SOFTWARE=1
+        export WLR_RENDERER_ALLOW_SOFTWARE=1
+        export GALLIUM_DRIVER=llvmpipe
+    fi
+fi
+
+PIDS=()
+
+cleanup() {
+    local pid
+    for pid in "${PIDS[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+        fi
+    done
+    wait 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+wait_for_socket() {
+    local sock="$1"
+    local attempts="${2:-50}"
+    local i
+    for (( i = 0; i < attempts; i++ )); do
+        if [[ -S "$sock" ]]; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+# Start user-session furrytiesd if the system daemon is not already running
+if [[ -x /usr/local/bin/furrytiesd ]] && ! pgrep -x furrytiesd >/dev/null 2>&1; then
+    if [[ ! -S /run/furrytiesd.sock ]]; then
+        export FURRYTIES_DAEMON_SOCK="${FURRYTIES_DAEMON_SOCK:-$XDG_RUNTIME_DIR/furrytiesd.sock}"
+    fi
+    /usr/local/bin/furrytiesd &
+    PIDS+=("$!")
+fi
+
+DAEMON_SOCK="${FURRYTIES_DAEMON_SOCK:-/run/furrytiesd.sock}"
+if [[ ! -S "$DAEMON_SOCK" && -S "$XDG_RUNTIME_DIR/furrytiesd.sock" ]]; then
+    DAEMON_SOCK="$XDG_RUNTIME_DIR/furrytiesd.sock"
+fi
+wait_for_socket "$DAEMON_SOCK" 40 || true
+
+export FURRYTIES_COMPOSITOR_SOCK="${FURRYTIES_COMPOSITOR_SOCK:-$XDG_RUNTIME_DIR/furryties.sock}"
+/usr/local/bin/furryties-compositor &
+COMP_PID=$!
+PIDS+=("$COMP_PID")
+
+wait_for_socket "$FURRYTIES_COMPOSITOR_SOCK" 50 || true
+
+if [[ -x /usr/local/bin/furryties-shell ]]; then
+    /usr/local/bin/furryties-shell &
+    PIDS+=("$!")
+fi
+
+wait "$COMP_PID"

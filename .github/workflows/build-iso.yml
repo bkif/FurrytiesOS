@@ -1,4 +1,4 @@
-name: Build and Release Onyx OS ISO
+name: Build and Release FurrytiesOS ISO
 
 on:
   push:
@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "crates/**"
+      - "assets/**"
       - "archiso-profile/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -16,12 +17,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-onyx-iso-${{ github.ref }}
+  group: build-furryties-iso-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-iso:
-    name: Build Bootable Onyx OS ISO (ArchLinux / mkarchiso)
+    name: Build Bootable FurrytiesOS ISO (ArchLinux / mkarchiso)
     runs-on: ubuntu-latest
 
     steps:
@@ -73,20 +74,20 @@ jobs:
               rustc --version
               cargo --version
 
-              echo "=== Compiling Onyx OS workspace (release) ==="
+              echo "=== Compiling FurrytiesOS workspace (release) ==="
               cargo build --release --workspace
 
-              echo "=== Staging stripped Onyx OS binaries into archiso-profile ==="
+              echo "=== Staging stripped FurrytiesOS binaries into archiso-profile ==="
               STAGE_DIR="archiso-profile/airootfs/usr/local/bin"
               mkdir -p "${STAGE_DIR}"
-              for bin in target/release/onyx*; do
+              for bin in target/release/furryties*; do
                 if [[ -f "$bin" && -x "$bin" && "$bin" != *.d && "$bin" != *.rlib && "$bin" != *.so ]]; then
                   name="$(basename "$bin")"
                   install -Dm755 "$bin" "${STAGE_DIR}/${name}"
                   strip --strip-unneeded "${STAGE_DIR}/${name}" || true
                 fi
               done
-              chmod 755 "${STAGE_DIR}/onyx-session"
+              chmod 755 "${STAGE_DIR}/furryties-session"
               ls -lh "${STAGE_DIR}"
 
               echo "=== Reclaiming Rust target/ disk space before mkarchiso ==="
@@ -102,10 +103,10 @@ jobs:
               fi
               sed -i "/^systemd-boot$/d" archiso-profile/packages.x86_64
 
-              echo "=== Building Onyx OS ISO with mkarchiso ==="
-              rm -rf /tmp/onyx-work out
+              echo "=== Building FurrytiesOS ISO with mkarchiso ==="
+              rm -rf /tmp/furryties-work out
               mkdir -p out
-              mkarchiso -v -w /tmp/onyx-work -o out/ archiso-profile/
+              mkarchiso -v -w /tmp/furryties-work -o out/ archiso-profile/
 
               echo "=== Generating SHA256 checksums ==="
               (
@@ -118,8 +119,8 @@ jobs:
               ls -lh out/
 
               echo "=== Cleaning temporary build directories & restoring ownership ==="
-              rm -rf /tmp/onyx-work
-              find "${STAGE_DIR}" -maxdepth 1 -type f -name "onyx*" ! -name "onyx-session" -delete
+              rm -rf /tmp/furryties-work
+              find "${STAGE_DIR}" -maxdepth 1 -type f -name "furryties*" ! -name "furryties-session" -delete
               chown -R "${HOST_UID}:${HOST_GID}" out
             '
 
@@ -134,11 +135,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-iso
-          name: Onyx OS Latest ISO
+          name: FurrytiesOS Latest ISO
           prerelease: true
           make_latest: true
           body: |
-            Automated **Onyx OS** bootable Arch Linux ISO build (`x86_64`, UEFI `systemd-boot` + BIOS `syslinux`).
+            Automated **FurrytiesOS** bootable Arch Linux ISO build (`x86_64`, UEFI `systemd-boot` + BIOS `syslinux`).
 
             - **Commit:** `${{ github.sha }}`
             - **Branch:** `${{ github.ref_name }}`
@@ -146,8 +147,8 @@ jobs:
 
             ### Quick Verification & QEMU Boot
             ```bash
-            sha256sum -c onyx-os-*.iso.sha256
-            ./scripts/run-qemu.sh onyx-os-*.iso
+            sha256sum -c furryties-os-*.iso.sha256
+            ./scripts/run-qemu.sh furryties-os-*.iso
             ```
           files: |
             out/*.iso

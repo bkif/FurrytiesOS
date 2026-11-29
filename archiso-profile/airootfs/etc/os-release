@@ -1,6 +1,6 @@
-NAME="Onyx OS"
-PRETTY_NAME="Onyx OS"
-ID=onyx
+NAME="FurrytiesOS"
+PRETTY_NAME="FurrytiesOS"
+ID=furryties
 ID_LIKE=arch
 BUILD_ID=rolling
 ANSI_COLOR="38;2;103;80;164"

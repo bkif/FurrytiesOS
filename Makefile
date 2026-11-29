@@ -5,7 +5,7 @@ CARGO ?= cargo
 PROFILE_DIR := archiso-profile
 WORK_DIR := work
 OUT_DIR := out
-ISO_NAME := onyx-os-x86_64.iso
+ISO_NAME := furryties-os-x86_64.iso
 
 check:
 	$(CARGO) check --workspace
@@ -18,20 +18,20 @@ release:
 
 lint:
 	$(CARGO) clippy --workspace --all-targets
-	bash -n scripts/*.sh $(PROFILE_DIR)/profiledef.sh $(PROFILE_DIR)/airootfs/usr/local/bin/onyx-session
+	bash -n scripts/*.sh $(PROFILE_DIR)/profiledef.sh $(PROFILE_DIR)/airootfs/usr/local/bin/furryties-session
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck scripts/*.sh $(PROFILE_DIR)/profiledef.sh $(PROFILE_DIR)/airootfs/usr/local/bin/onyx-session; \
+		shellcheck scripts/*.sh $(PROFILE_DIR)/profiledef.sh $(PROFILE_DIR)/airootfs/usr/local/bin/furryties-session; \
 	else \
 		echo "shellcheck not installed; skipping shellcheck"; \
 	fi
 
 iso: release
 	@mkdir -p $(PROFILE_DIR)/airootfs/usr/local/bin $(OUT_DIR)
-	@for bin in onyxd onyx-ctl onyx-compositor onyx-shell onyx-term onyx-files onyx-monitor onyx-setup onyx-code onyx-pkg onyx-settings onyx-ai; do \
+	@for bin in furrytiesd furryties-ctl furryties-compositor furryties-shell furryties-term furryties-files furryties-monitor furryties-setup furryties-code furryties-pkg furryties-settings furryties-ai; do \
 		install -Dm755 "target/release/$$bin" "$(PROFILE_DIR)/airootfs/usr/local/bin/$$bin"; \
 		strip --strip-unneeded "$(PROFILE_DIR)/airootfs/usr/local/bin/$$bin" 2>/dev/null || true; \
 	done
-	chmod 755 $(PROFILE_DIR)/airootfs/usr/local/bin/onyx-session
+	chmod 755 $(PROFILE_DIR)/airootfs/usr/local/bin/furryties-session
 	sudo mkarchiso -v -w $(WORK_DIR) -o $(OUT_DIR) $(PROFILE_DIR)
 	@(cd $(OUT_DIR) && for f in *.iso; do [ -f "$$f" ] && sha256sum "$$f" > "$$f.sha256"; done)
 
@@ -39,7 +39,7 @@ qemu:
 	./scripts/run-qemu.sh $(OUT_DIR)/$(ISO_NAME)
 
 loc:
-	@echo "=== Onyx OS Lines of Code ==="
+	@echo "=== FurrytiesOS Lines of Code ==="
 	@for dir in crates/*; do \
 		if [ -d "$$dir" ]; then \
 			count=$$(find "$$dir" -type f \( -name '*.rs' -o -name '*.glsl' -o -name '*.wgsl' -o -name '*.toml' \) -exec cat {} + | wc -l); \

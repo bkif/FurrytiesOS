@@ -9,5 +9,5 @@ work/
 /tmp/
 .DS_Store
 *.log
-archiso-profile/airootfs/usr/local/bin/onyx*
-!archiso-profile/airootfs/usr/local/bin/onyx-session
+archiso-profile/airootfs/usr/local/bin/furryties*
+!archiso-profile/airootfs/usr/local/bin/furryties-session

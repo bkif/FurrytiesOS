@@ -1,0 +1,9 @@
+root:x:0:root
+wheel:x:998:furryties
+video:x:986:furryties
+audio:x:995:furryties
+input:x:994:furryties
+render:x:989:furryties
+seat:x:970:furryties
+network:x:90:furryties
+furryties:x:1000:
