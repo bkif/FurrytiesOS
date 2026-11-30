@@ -2,13 +2,17 @@
 //! IPC `Event` ingestion, outbound `Request` queue, overlay mutual-exclusivity,
 //! and 60fps `RenderBatch` composition.
 
+use crate::audio_mixer::AudioMixerPanel;
+use crate::clipboard_history::ClipboardHistory;
 use crate::control_center::ControlCenter;
 use crate::dock::{Dock, DockClickOutcome};
 use crate::launcher::plugins::PluginAction;
 use crate::launcher::Launcher;
 use crate::lockscreen::LockScreen;
+use crate::network_popover::{ConnectivityTab, NetworkPopover};
 use crate::notifications::NotificationCenter;
 use crate::osd::{OsdKind, OsdOverlay};
+use crate::power_menu::{PowerMenuCommand, PowerMenuOverlay};
 use crate::surface_manager::{SurfaceManager, SurfaceRole};
 use crate::switcher::{SwitcherScope, WindowSwitcher};
 use crate::topbar::TopBar;
@@ -52,6 +56,10 @@ pub struct ShellState {
     pub osd: OsdOverlay,
     pub switcher: WindowSwitcher,
     pub lockscreen: LockScreen,
+    pub audio_mixer: AudioMixerPanel,
+    pub network_popover: NetworkPopover,
+    pub clipboard_history: ClipboardHistory,
+    pub power_menu: PowerMenuOverlay,
     pub pending_effects: VecDeque<ShellEffect>,
     pub frame_count: u64,
 }
@@ -71,6 +79,10 @@ impl ShellState {
             osd: OsdOverlay::new(),
             switcher: WindowSwitcher::new(),
             lockscreen: LockScreen::new(),
+            audio_mixer: AudioMixerPanel::new(),
+            network_popover: NetworkPopover::new(),
+            clipboard_history: ClipboardHistory::default(),
+            power_menu: PowerMenuOverlay::new(),
             pending_effects: VecDeque::new(),
             frame_count: 0,
         }
@@ -81,6 +93,10 @@ impl ShellState {
         self.service_state = ShellServiceState::Ready;
         self.topbar.push_metrics(&self.status);
         self.dock.sync_workspaces(&self.status.workspaces);
+        self.audio_mixer.sync_daemon_audio(&self.status.audio);
+        self.network_popover.sync_network(&self.status.network);
+        self.network_popover.sync_bluetooth(&self.status.bluetooth);
+        self.power_menu.active_profile = self.status.profile;
         if let Some(wp) = self.status.theme.wallpaper.clone() {
             self.wallpaper.transition_to(wp);
         } else {
@@ -168,12 +184,14 @@ impl ShellState {
             }
             Event::ProfileChanged(p) => {
                 self.status.profile = p;
+                self.power_menu.active_profile = p;
                 self.osd.trigger(OsdKind::PerformanceProfile(p));
             }
             Event::AudioChanged(a) => {
                 let changed = (a.sink_volume - self.status.audio.sink_volume).abs() > 0.005
                     || a.sink_muted != self.status.audio.sink_muted;
                 self.status.audio = a.clone();
+                self.audio_mixer.sync_daemon_audio(&self.status.audio);
                 if changed {
                     self.osd.trigger(OsdKind::Volume {
                         level: a.sink_volume,
@@ -183,10 +201,12 @@ impl ShellState {
             }
             Event::NetworkChanged(n) => {
                 self.status.network = n;
+                self.network_popover.sync_network(&self.status.network);
                 self.control_center.wifi.scanning = false;
             }
             Event::BluetoothChanged(b) => {
                 self.status.bluetooth = b;
+                self.network_popover.sync_bluetooth(&self.status.bluetooth);
                 self.control_center.bluetooth.busy_address = None;
             }
             Event::BrightnessChanged(b) => {
@@ -268,15 +288,46 @@ impl ShellState {
         self.launcher.close();
         self.notifications.drawer.close();
         self.switcher.cancel();
+        self.audio_mixer.visible = false;
+        self.network_popover.close();
+        self.clipboard_history.visible = false;
+        self.power_menu.close();
         self.wallpaper.set_video_paused(true);
         self.lockscreen.lock();
     }
 
     /// Executes a widget `action_id` triggered from TopBar, Dock, or Control Center.
     pub fn handle_ui_action(&mut self, action_id: &str) {
-        if action_id == "shell:toggle_control_center" {
-            self.toggle_control_center();
-            return;
+        match action_id {
+            "shell:toggle_control_center" => {
+                self.toggle_control_center();
+                return;
+            }
+            "shell:toggle_audio_mixer" => {
+                self.audio_mixer.visible = !self.audio_mixer.visible;
+                return;
+            }
+            "shell:toggle_network_popover" => {
+                if self.network_popover.visible {
+                    self.network_popover.close();
+                } else {
+                    self.network_popover.open(ConnectivityTab::Wifi);
+                }
+                return;
+            }
+            "shell:toggle_clipboard_history" => {
+                self.clipboard_history.visible = !self.clipboard_history.visible;
+                return;
+            }
+            "shell:toggle_power_menu" => {
+                if self.power_menu.visible {
+                    self.power_menu.close();
+                } else {
+                    self.power_menu.open(self.status.profile);
+                }
+                return;
+            }
+            _ => {}
         }
         if let Some(ws_str) = action_id.strip_prefix("ws:") {
             if let Ok(id) = ws_str.parse::<u8>() {
@@ -357,6 +408,8 @@ impl ShellState {
                     ));
             }
             PluginAction::CopyText(text) => {
+                self.clipboard_history
+                    .push_text(text.clone(), "furryties-launcher");
                 self.pending_effects
                     .push_back(ShellEffect::CopyToClipboard(text));
             }
@@ -390,6 +443,22 @@ impl ShellState {
         self.control_center.step(dt);
         self.notifications.step(dt);
         self.osd.step(dt);
+        if let Some(cmd) = self.power_menu.step(dt) {
+            match cmd {
+                PowerMenuCommand::CompositorRequest(req) => {
+                    self.pending_effects
+                        .push_back(ShellEffect::SendCompositorRequest(req));
+                }
+                PowerMenuCommand::DaemonRequest(req) => {
+                    self.pending_effects
+                        .push_back(ShellEffect::SendDaemonRequest(req));
+                }
+                PowerMenuCommand::RunCommand(argv) => {
+                    self.pending_effects
+                        .push_back(ShellEffect::SpawnProcess(argv));
+                }
+            }
+        }
         self.topbar.dnd_active = self.notifications.dnd_enabled;
         self.topbar.unread_notifications = self.notifications.unread_count();
 

@@ -88,7 +88,18 @@ async fn main() -> Result<()> {
 
     info!(?kind, output = %output.name, width = output.width, height = output.height, "starting furryties-compositor");
     let state = Arc::new(RwLock::new(FurrytiesCompositorState::new(kind, output)));
-    state.write().await.xwayland.mark_ready();
+    {
+        let mut st = state.write().await;
+        st.xwayland.mark_ready();
+        let rules_path = furryties_compositor::window_rules::WindowRuleEngine::default_config_path();
+        st.window_rules =
+            furryties_compositor::window_rules::WindowRuleEngine::load_or_default(&rules_path);
+        info!(
+            rules = st.window_rules.rules.len(),
+            primary_output = ?st.hotplug.primary_output().map(|o| o.name.as_str()),
+            "loaded compositor window rules and hotplug layout"
+        );
+    }
 
     let drm_session = Arc::new(Mutex::new(drm_session));
 

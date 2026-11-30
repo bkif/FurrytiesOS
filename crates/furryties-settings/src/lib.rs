@@ -6,10 +6,14 @@
 //! with Matugen HCT theme synthesis; instant fuzzy catalog search; atomic JSON persistence;
 //! and bidirectional `furryties-ipc` synchronization.
 
+pub mod diagnostics_page;
+pub mod keybind_editor;
 pub mod pages;
 pub mod schema;
 pub mod search;
+pub mod shader_tuner;
 pub mod tuner;
+pub mod wallpaper_studio;
 
 use anyhow::Result;
 use furryties_ipc::app_types::{GlassParamsUpdate, ServiceState, SettingsPatch};
@@ -17,17 +21,24 @@ use furryties_ipc::types::ThemeTokens;
 use furryties_ui::layout::compute_layout;
 use furryties_ui::math::{Rect, Vec2};
 use furryties_ui::renderer::pipeline::RenderBatch;
+use keybind_editor::KeybindEditor;
 use pages::{build_settings_ui, SettingsUiState};
 use schema::FurrytiesSettings;
 use search::SettingsPage;
+use shader_tuner::{GlassShaderUniforms, ShaderTuner};
 use std::path::{Path, PathBuf};
 use tuner::GlassTuner;
+use wallpaper_studio::WallpaperStudio;
 
 /// High-level `furryties-settings` application state coordinating schema, live Glass tuner,
-/// Matugen HCT theme preview, UI navigation, and atomic config persistence.
+/// Matugen HCT theme preview, Wallpaper Studio, `ch-fr` Keybind Editor, Diagnostics,
+/// UI navigation, and atomic config persistence.
 pub struct SettingsApp {
     pub settings: FurrytiesSettings,
     pub tuner: GlassTuner,
+    pub shader_tuner: ShaderTuner,
+    pub wallpaper_studio: WallpaperStudio,
+    pub keybind_editor: KeybindEditor,
     pub ui: SettingsUiState,
     pub theme: ThemeTokens,
     pub config_path: PathBuf,
@@ -55,9 +66,17 @@ impl SettingsApp {
         };
         let tuner = GlassTuner::default();
         let theme = tuner.synthesize_live_theme(&settings.appearance);
+        let mut shader_tuner = ShaderTuner::default();
+        shader_tuner.current = GlassShaderUniforms::from_ipc_uniforms(&theme.glass);
+        let wallpaper_studio =
+            WallpaperStudio::with_default_dirs(settings.appearance.wallpaper.clone());
+        let keybind_editor = KeybindEditor::load_or_default(&KeybindEditor::default_config_path());
         Self {
             settings,
             tuner,
+            shader_tuner,
+            wallpaper_studio,
+            keybind_editor,
             ui: SettingsUiState {
                 service_state,
                 ..Default::default()
@@ -128,6 +147,13 @@ impl SettingsApp {
 
     pub fn refresh_theme(&mut self) {
         self.theme = self.tuner.synthesize_live_theme(&self.settings.appearance);
+        self.shader_tuner.current = GlassShaderUniforms::from_ipc_uniforms(&self.theme.glass);
+    }
+
+    /// Collects a real-time system health & diagnostics snapshot (DRM backend, video wallpaper
+    /// decoder, IPC socket latency, and installed workspace binaries).
+    pub fn collect_diagnostics(&self) -> diagnostics_page::SystemDiagnosticsSnapshot {
+        diagnostics_page::collect_diagnostics(self.settings.appearance.wallpaper.as_deref())
     }
 
     /// Lists bundled wallpapers with live image dimensions for the Appearance gallery.

@@ -14,11 +14,16 @@ use crate::layout::bsp_tree::{BspTree, SplitAxis};
 use crate::layout::floating::ScratchpadRegistry;
 use crate::layout::master_stack::{layout_master_stack, layout_monocle, MasterStackConfig};
 use crate::layout::tiling::LayoutMode;
+use crate::output_hotplug::{
+    HotplugEvent, MonitorArrangement, OutputHotplugManager, OutputModeSpec,
+};
+use crate::overview::{OverviewScope, OverviewState};
 use crate::render::animations::CompositorAnimator;
 use crate::render::damage::DamageTracker;
 use crate::render::glass_pass::GlassRenderPass;
 use crate::render::scene_graph::{SceneBuildStats, SceneGraph, SceneLayer, SceneNode, SurfaceMaterial};
 use crate::render::wallpaper_pass::WallpaperRenderPass;
+use crate::screenshot::CaptureRegionSelector;
 use crate::wayland::clipboard::ClipboardBroker;
 use crate::wayland::dnd::DndSession;
 use crate::wayland::layer_shell::{compute_work_area, LayerSurface};
@@ -26,6 +31,7 @@ use crate::wayland::screencopy::ScreencopyManager;
 use crate::wayland::session_lock::SessionLockManager;
 use crate::wayland::xdg::XdgWindow;
 use crate::wayland::xwayland::XWaylandBridge;
+use crate::window_rules::WindowRuleEngine;
 use furryties_ipc::app_types::{GlassParamsUpdate, KeymapSpec};
 use furryties_ipc::compositor_types::DisplayOutput;
 use furryties_ipc::protocol::{CompositorAction, Direction};
@@ -104,6 +110,10 @@ pub struct FurrytiesCompositorState {
     pub control_center_open: bool,
     pub ai_drawer_open: bool,
     pub overview_open: bool,
+    pub overview: OverviewState,
+    pub window_rules: WindowRuleEngine,
+    pub hotplug: OutputHotplugManager,
+    pub capture_region: CaptureRegionSelector,
     pub gap_px: f32,
     next_window_id: u64,
 }
@@ -134,6 +144,19 @@ impl FurrytiesCompositorState {
         );
         let damage = DamageTracker::new(output.width, output.height);
         let outputs = OutputManager::new(output.clone());
+        let mut hotplug = OutputHotplugManager::new(MonitorArrangement::Horizontal);
+        let init_mode = OutputModeSpec {
+            width: output.width,
+            height: output.height,
+            refresh_mhz: output.refresh_mhz,
+        };
+        hotplug.apply_event(HotplugEvent::Connected {
+            connector_id: 1,
+            name: output.name.clone(),
+            preferred_mode: init_mode,
+            available_modes: vec![init_mode],
+            scale: output.scale,
+        });
 
         Self {
             backend,
@@ -167,25 +190,60 @@ impl FurrytiesCompositorState {
             control_center_open: false,
             ai_drawer_open: false,
             overview_open: false,
+            overview: OverviewState::default(),
+            window_rules: WindowRuleEngine::with_defaults(),
+            hotplug,
+            capture_region: CaptureRegionSelector::default(),
             gap_px: 10.0,
             next_window_id: 1,
         }
     }
 
-    /// Maps a new `xdg_toplevel` window onto the active workspace and inserts it into the BSP tree.
+    /// Maps a new `xdg_toplevel` window, applying matching [`WindowRuleEngine`] rules
+    /// (floating, workspace assignment, min size, centering) and inserting tiled windows
+    /// into the workspace BSP tree.
     pub fn map_window(&mut self, app_id: impl Into<String>, title: impl Into<String>) -> u64 {
         let id = self.next_window_id;
         self.next_window_id += 1;
+        let app_id_s = app_id.into();
+        let title_s = title.into();
         let work = self.work_area();
         let anchor = self.focused_window;
-        let win = XdgWindow::new(id, app_id.into(), title.into(), self.active_workspace, work);
+
+        let effect = self.window_rules.evaluate(&app_id_s, &title_s);
+        let target_ws = effect.workspace.unwrap_or(self.active_workspace);
+        let is_floating = effect.floating.unwrap_or(false);
+
+        let initial_rect = if is_floating {
+            let w = (effect.min_width.unwrap_or(720) as f32).min(work.width.max(64.0));
+            let h = (effect.min_height.unwrap_or(480) as f32).min(work.height.max(64.0));
+            if effect.center {
+                Rect::new(
+                    work.x + (work.width - w).max(0.0) * 0.5,
+                    work.y + (work.height - h).max(0.0) * 0.5,
+                    w,
+                    h,
+                )
+            } else {
+                Rect::new(work.x + 48.0, work.y + 48.0, w, h)
+            }
+        } else {
+            work
+        };
+
+        let mut win = XdgWindow::new(id, app_id_s, title_s, target_ws, initial_rect);
+        win.floating = is_floating;
         self.windows.push(win);
-        if let Some(tree) = self.bsp_trees.get_mut(&self.active_workspace) {
-            tree.insert(id, anchor, work);
+        if !is_floating {
+            if let Some(tree) = self.bsp_trees.get_mut(&target_ws) {
+                tree.insert(id, anchor, work);
+            }
         }
-        self.focused_window = Some(id);
+        if target_ws == self.active_workspace {
+            self.focused_window = Some(id);
+        }
         self.animator.on_window_mapped(id);
-        self.retile_workspace(self.active_workspace);
+        self.retile_workspace(target_ws);
         self.damage.mark_full_damage();
         id
     }
@@ -365,6 +423,10 @@ impl FurrytiesCompositorState {
                 self.damage.add_glass_damage(after, self.theme.glass.blur_radius);
                 redraw = true;
             }
+        }
+        if self.overview.step(dt) {
+            self.damage.mark_full_damage();
+            redraw = true;
         }
         let _ = self.animator.step(dt);
         redraw || self.damage.has_damage()
@@ -601,6 +663,23 @@ impl FurrytiesCompositorState {
                 self.animator
                     .overview_zoom
                     .set_target(if self.overview_open { 1.0 } else { 0.0 });
+                if self.overview_open {
+                    let viewport = Rect::new(
+                        0.0,
+                        0.0,
+                        self.output.width as f32,
+                        self.output.height as f32,
+                    );
+                    self.overview.open(
+                        viewport,
+                        self.active_workspace,
+                        self.focused_window,
+                        &self.windows,
+                        OverviewScope::AllWorkspaces,
+                    );
+                } else {
+                    self.overview.close();
+                }
                 self.damage.mark_full_damage();
             }
             CompositorAction::LockSession => {
@@ -651,10 +730,12 @@ impl FurrytiesCompositorState {
                 self.damage.mark_full_damage();
             }
             CompositorAction::ReloadConfig => {
+                let rules_path = WindowRuleEngine::default_config_path();
+                self.window_rules = WindowRuleEngine::load_or_default(&rules_path);
                 if furryties_theme::resolve_default_wallpaper_path().is_some() {
                     let reloaded =
                         furryties_theme::theme_from_default_wallpaper(self.theme.dark_mode);
-                    self.apply_theme(reloaded);
+                    self.update_theme(reloaded);
                 } else {
                     self.glass_pass.update_uniforms(self.theme.glass);
                     self.wallpaper_pass
