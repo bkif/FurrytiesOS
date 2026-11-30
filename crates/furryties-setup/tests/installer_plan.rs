@@ -12,7 +12,10 @@ use furryties_setup::disk::{
     build_partition_plan, execute_plan, parse_human_size_gib, parse_lsblk_json,
     resolve_partition_paths, StorageTransport, SwapMode,
 };
-use furryties_setup::install::{build_full_installation_plan, GpuStack, InstallConfig, KernelFlavor};
+use furryties_setup::install::{
+    build_full_installation_plan, execute_installation_plan, DryRunInstallExecutor, GpuStack,
+    InstallConfig, InstallPhase, KernelFlavor,
+};
 use furryties_setup::locale::{default_swiss_french_preset, regional_presets};
 use furryties_setup::tui::{WizardState, WizardStep};
 use furryties_setup::validate::validate_install_config;
@@ -70,6 +73,7 @@ fn full_luks2_bootloader_fstab_and_swiss_french_plan() {
     assert!(plan.partition_commands.iter().any(|c| c.contains("cryptsetup luksFormat")));
     assert!(plan.partition_commands.iter().any(|c| c.contains("mkswapfile")));
     assert!(plan.packages.contains(&"cryptsetup".to_string()));
+    assert!(plan.packages.contains(&"ffmpeg".to_string()));
     assert!(plan.packages.contains(&"nvidia-open-dkms".to_string()));
     assert!(plan.packages.contains(&"grub-btrfs".to_string()));
     assert!(plan.mkinitcpio_hooks.contains("encrypt btrfs"));
@@ -126,4 +130,34 @@ fn preflight_validation_and_headless_wizard_flow() {
     assert_eq!(wiz.step, WizardStep::ValidationAndSummary);
     wiz.handle_key(KeyCode::Enter);
     assert!(wiz.finished);
+}
+
+#[test]
+fn execute_installation_plan_runs_all_phases_for_systemd_boot_and_grub2() {
+    // 1. systemd-boot default flow
+    let cfg = InstallConfig::default();
+    let plan = build_full_installation_plan(&cfg);
+    let exec = DryRunInstallExecutor::default();
+    let logs = execute_installation_plan(&plan, &exec).expect("dry-run systemd-boot");
+
+    assert!(logs.iter().all(|l| l.dry_run));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::PartitionAndMount));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::Pacstrap && l.description.contains("pacstrap -K /mnt") && l.description.contains("ffmpeg")));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::SystemConfig && l.description.contains("/mnt/etc/fstab")));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::Bootloader && l.description.contains("/mnt/boot/loader/entries/furryties.conf")));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::ChrootFinalize && l.description.contains("arch-chroot /mnt")));
+
+    let recorded_files = exec.recorded_files.lock().unwrap().clone();
+    assert!(recorded_files.iter().any(|f| f == "/mnt/etc/fstab"));
+    assert!(recorded_files.iter().any(|f| f == "/mnt/boot/loader/loader.conf"));
+    assert!(recorded_files.iter().any(|f| f == "/mnt/root/furryties-chroot-install.sh"));
+
+    // 2. GRUB2 + LUKS2 flow
+    let mut grub_cfg = InstallConfig::default();
+    grub_cfg.bootloader = BootloaderKind::Grub2;
+    grub_cfg.enable_luks2 = true;
+    let grub_plan = build_full_installation_plan(&grub_cfg);
+    let grub_exec = DryRunInstallExecutor::default();
+    let grub_logs = execute_installation_plan(&grub_plan, &grub_exec).expect("dry-run grub2");
+    assert!(grub_logs.iter().any(|l| l.phase == InstallPhase::Bootloader && l.description.contains("/mnt/etc/default/grub")));
 }

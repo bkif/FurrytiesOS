@@ -116,11 +116,23 @@ pub async fn cmd_glass(
     }
 }
 
-pub async fn cmd_wallpaper(ctx: &CommandContext, action: WallpaperCommand) -> Result<String> {
+pub async fn cmd_wallpaper(
+    ctx: &CommandContext,
+    path: Option<PathBuf>,
+    action: Option<WallpaperCommand>,
+) -> Result<String> {
     let compositor_sock = furryties_ipc::resolve_compositor_socket_path();
     let using_default_socket = ctx.socket == furryties_ipc::resolve_daemon_socket_path();
 
-    match action {
+    let resolved = match (action, path) {
+        (Some(act), _) => act,
+        (None, Some(p)) => WallpaperCommand::Set { path: p },
+        (None, None) => {
+            anyhow::bail!("missing wallpaper path or subcommand (`set <path>`, `pause`, `resume`)");
+        }
+    };
+
+    match resolved {
         WallpaperCommand::Set { path } => {
             let kind = if furryties_theme::is_video_wallpaper_ext(&path) {
                 "live video"
@@ -224,10 +236,18 @@ pub async fn cmd_workspaces(
     ctx: &CommandContext,
     action: Option<WorkspaceCommand>,
 ) -> Result<String> {
+    let compositor_sock = furryties_ipc::resolve_compositor_socket_path();
+    let using_default_socket = ctx.socket == furryties_ipc::resolve_daemon_socket_path();
+    let target = if using_default_socket && compositor_sock.exists() {
+        &compositor_sock
+    } else {
+        &ctx.socket
+    };
+
     match action.unwrap_or(WorkspaceCommand::List) {
         WorkspaceCommand::List => {
             let resp = IpcClient::oneshot(
-                &ctx.socket,
+                target,
                 Request::GetWorkspaces,
                 WireFormat::Json,
                 ctx.timeout,
@@ -275,7 +295,7 @@ pub async fn cmd_workspaces(
                 WorkspaceCommand::List => unreachable!(),
             };
             let resp = IpcClient::oneshot(
-                &ctx.socket,
+                target,
                 Request::CompositorCommand(act.clone()),
                 WireFormat::Json,
                 ctx.timeout,
@@ -295,11 +315,19 @@ pub async fn cmd_outputs(
     set_scale: Option<String>,
     scale: Option<f32>,
 ) -> Result<String> {
+    let compositor_sock = furryties_ipc::resolve_compositor_socket_path();
+    let using_default_socket = ctx.socket == furryties_ipc::resolve_daemon_socket_path();
+    let target = if using_default_socket && compositor_sock.exists() {
+        &compositor_sock
+    } else {
+        &ctx.socket
+    };
+
     if let Some(output) = set_scale {
         let factor = scale.unwrap_or(1.0).clamp(0.5, 4.0);
         let scale_millis = (factor * 1000.0).round() as u32;
         let resp = IpcClient::oneshot(
-            &ctx.socket,
+            target,
             Request::CompositorCommand(CompositorAction::SetOutputScale {
                 output: output.clone(),
                 scale_millis,
@@ -316,7 +344,7 @@ pub async fn cmd_outputs(
     }
 
     let resp = IpcClient::oneshot(
-        &ctx.socket,
+        target,
         Request::GetOutputs,
         WireFormat::Json,
         ctx.timeout,

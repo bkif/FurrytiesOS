@@ -325,6 +325,11 @@ async fn compositor_state_damage_scene_isolation_and_ipc_dispatch() {
     assert!(fresh.wallpaper_pass.is_video_paused());
     fresh.unlock_session(std::process::id()).expect("unlock session");
     assert!(!fresh.wallpaper_pass.is_video_paused());
+
+    // ReloadConfig refreshes theme/glass state and schedules a redraw
+    let _ = fresh.damage.commit_frame(99);
+    fresh.apply_action(CompositorAction::ReloadConfig);
+    assert!(fresh.needs_redraw());
 }
 
 #[test]

@@ -93,9 +93,12 @@ pub enum Command {
         profile: PerformanceProfile,
     },
     /// Set static/video desktop wallpaper or control live video wallpaper playback.
+    #[command(args_conflicts_with_subcommands = true)]
     Wallpaper {
+        /// Direct path to a wallpaper image or video (shorthand for `wallpaper set <path>`).
+        path: Option<PathBuf>,
         #[command(subcommand)]
-        action: WallpaperCommand,
+        action: Option<WallpaperCommand>,
     },
     /// Control PipeWire audio sink/source volume and mute state.
     Audio {

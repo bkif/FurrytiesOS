@@ -418,3 +418,25 @@ fn wallpaper_decode_rgba_and_missing_fallback() {
 
     let _ = std::fs::remove_file(&tmp_png);
 }
+
+#[test]
+fn outputs_changed_resizes_shell_surfaces() {
+    use furryties_ipc::compositor_types::DisplayOutput;
+
+    let mut shell = ShellState::new("DP-1", 1920.0, 1080.0, 1.0);
+    shell.handle_ipc_event(Event::OutputsChanged(vec![DisplayOutput {
+        name: "Virtual-1".into(),
+        width: 1280,
+        height: 720,
+        refresh_hz: 60.0,
+        scale: 1.25,
+        focused: true,
+    }]));
+
+    assert_eq!(shell.surfaces.output_name, "Virtual-1");
+    assert_eq!(shell.surfaces.output_width, 1280.0);
+    assert_eq!(shell.surfaces.output_height, 720.0);
+    assert!((shell.surfaces.scale_factor - 1.25).abs() < 1e-4);
+    let wp = shell.surfaces.surface(SurfaceRole::Wallpaper).unwrap();
+    assert_eq!((wp.bounds.width, wp.bounds.height), (1280.0, 720.0));
+}

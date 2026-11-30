@@ -650,8 +650,19 @@ impl FurrytiesCompositorState {
                 self.sync_wallpaper_occlusion();
                 self.damage.mark_full_damage();
             }
-            CompositorAction::ReloadConfig
-            | CompositorAction::SwitchWorkspace { .. }
+            CompositorAction::ReloadConfig => {
+                if furryties_theme::resolve_default_wallpaper_path().is_some() {
+                    let reloaded =
+                        furryties_theme::theme_from_default_wallpaper(self.theme.dark_mode);
+                    self.apply_theme(reloaded);
+                } else {
+                    self.glass_pass.update_uniforms(self.theme.glass);
+                    self.wallpaper_pass
+                        .resize(self.output.width, self.output.height);
+                    self.damage.mark_full_damage();
+                }
+            }
+            CompositorAction::SwitchWorkspace { .. }
             | CompositorAction::MoveWindowToWorkspace { .. } => {}
         }
     }

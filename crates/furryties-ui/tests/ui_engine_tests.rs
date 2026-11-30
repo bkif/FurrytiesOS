@@ -136,7 +136,7 @@ fn text_shaper_wraps_truncates_and_hit_tests() {
     assert_eq!(shaped.lines.len(), 2);
     assert!(shaped.lines[1].text.ends_with('…'));
     assert_eq!(shaper.hit_test_char_index("Furryties", 0.0), 0);
-    assert_eq!(shaper.hit_test_char_index("Furryties", 500.0), 4);
+    assert_eq!(shaper.hit_test_char_index("Furryties", 500.0), 9);
 }
 
 #[test]

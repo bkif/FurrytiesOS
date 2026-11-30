@@ -13,6 +13,7 @@ use crate::surface_manager::{SurfaceManager, SurfaceRole};
 use crate::switcher::{SwitcherScope, WindowSwitcher};
 use crate::topbar::TopBar;
 use crate::wallpaper::WallpaperSurface;
+use furryties_ipc::compositor_types::DisplayOutput;
 use furryties_ipc::protocol::{CompositorAction, Event, Request};
 use furryties_ipc::types::SystemStatus;
 use furryties_ui::layout::compute_layout;
@@ -84,6 +85,32 @@ impl ShellState {
             self.wallpaper.transition_to(wp);
         } else {
             self.wallpaper.load_default_wallpaper();
+        }
+    }
+
+    /// Synchronizes shell layer-surface geometry to the focused/primary compositor output.
+    pub fn apply_outputs(&mut self, outputs: &[DisplayOutput]) {
+        let primary = outputs
+            .iter()
+            .find(|o| o.focused)
+            .or_else(|| outputs.first());
+        if let Some(out) = primary {
+            self.surfaces.output_name = out.name.clone();
+            self.surfaces.resize_output(
+                out.width as f32,
+                out.height as f32,
+                out.scale,
+            );
+            self.surfaces.rebuild_layout(
+                self.dock.rendered_width,
+                self.control_center.visible,
+                self.launcher.visible,
+                self.notifications.drawer.open,
+                !self.notifications.toasts.toasts.is_empty(),
+                self.osd.is_visible(),
+                self.switcher.visible,
+                self.lockscreen.locked,
+            );
         }
     }
 
@@ -169,10 +196,12 @@ impl ShellState {
             Event::WallpaperChanged(p) => {
                 self.wallpaper.transition_to(p);
             }
+            Event::OutputsChanged(outputs) => {
+                self.apply_outputs(&outputs);
+            }
             Event::ThermalUpdated(_)
             | Event::DiskUpdated(_)
             | Event::BatteryUpdated(_)
-            | Event::OutputsChanged(_)
             | Event::SettingsChanged(_)
             | Event::PackagesChanged(_)
             | Event::AiStreamChunk(_)

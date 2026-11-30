@@ -13,6 +13,7 @@ use furryties_ipc::types::{
     PerformanceProfile, SystemStatus, ThemeTokens, WorkspaceSnapshot,
 };
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{broadcast, RwLock};
@@ -24,6 +25,7 @@ const MAX_NOTIFICATIONS: usize = 64;
 pub struct SystemState {
     pub started_at: Instant,
     pub config: DaemonConfig,
+    pub config_path: Option<PathBuf>,
     pub profile: PerformanceProfile,
     pub metrics: HardwareMetrics,
     pub thermals: ThermalReport,
@@ -75,6 +77,7 @@ impl SystemState {
             started_at: Instant::now(),
             profile: config.default_profile,
             config,
+            config_path: None,
             metrics: HardwareMetrics::default(),
             thermals: ThermalReport::default(),
             disks: DiskReport {
@@ -173,6 +176,19 @@ impl SharedDaemonState {
     pub fn with_config(events_tx: broadcast::Sender<Event>, config: DaemonConfig) -> Self {
         Self {
             inner: Arc::new(RwLock::new(SystemState::with_config(config))),
+            events_tx,
+        }
+    }
+
+    pub fn with_config_path(
+        events_tx: broadcast::Sender<Event>,
+        config: DaemonConfig,
+        config_path: PathBuf,
+    ) -> Self {
+        let mut st = SystemState::with_config(config);
+        st.config_path = Some(config_path);
+        Self {
+            inner: Arc::new(RwLock::new(st)),
             events_tx,
         }
     }

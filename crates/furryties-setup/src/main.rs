@@ -3,7 +3,10 @@
 use anyhow::Result;
 use clap::Parser;
 use furryties_setup::disk::discover_disks;
-use furryties_setup::install::{build_full_installation_plan, InstallConfig};
+use furryties_setup::install::{
+    build_full_installation_plan, execute_installation_plan, DryRunInstallExecutor, InstallConfig,
+    SystemInstallExecutor,
+};
 use furryties_setup::tui;
 use furryties_setup::validate::validate_install_config;
 use std::path::PathBuf;
@@ -34,6 +37,14 @@ struct Args {
     /// Run the TUI wizard in dry-run mode (do not modify disks).
     #[arg(long, default_value_t = true)]
     dry_run: bool,
+
+    /// Perform a live installation (disables `--dry-run`).
+    #[arg(long)]
+    execute: bool,
+
+    /// Execute the generated installation plan headlessly (honors `--execute` vs dry-run).
+    #[arg(long)]
+    apply_plan: bool,
 }
 
 fn main() -> Result<()> {
@@ -74,5 +85,32 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    tui::run_wizard(args.dry_run)
+    let dry_run = args.dry_run && !args.execute;
+
+    if args.apply_plan {
+        let disks = discover_disks();
+        let report = validate_install_config(&cfg, &disks);
+        if !dry_run && !report.is_valid() {
+            anyhow::bail!(
+                "refusing live install due to {} validation error(s): {}",
+                report.errors.len(),
+                report.errors.join("; ")
+            );
+        }
+        let plan = build_full_installation_plan(&cfg);
+        let logs = if dry_run {
+            let exec = DryRunInstallExecutor::default();
+            execute_installation_plan(&plan, &exec)?
+        } else {
+            let exec = SystemInstallExecutor;
+            execute_installation_plan(&plan, &exec)?
+        };
+        for entry in &logs {
+            let tag = if entry.dry_run { "[DRY-RUN]" } else { "[OK]" };
+            println!("{tag} {:?}: {}", entry.phase, entry.description);
+        }
+        return Ok(());
+    }
+
+    tui::run_wizard(dry_run)
 }

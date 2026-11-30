@@ -3,7 +3,10 @@
 
 use crate::bootloader::BootloaderKind;
 use crate::disk::{discover_disks, BlockDevice, SwapMode};
-use crate::install::{build_full_installation_plan, GpuStack, InstallConfig, KernelFlavor};
+use crate::install::{
+    build_full_installation_plan, execute_installation_plan, DryRunInstallExecutor, GpuStack,
+    InstallConfig, KernelFlavor, SystemInstallExecutor,
+};
 use crate::locale::regional_presets;
 use crate::validate::{validate_install_config, ValidationReport};
 use anyhow::Result;
@@ -354,5 +357,26 @@ pub fn run_wizard(dry_run: bool) -> Result<()> {
 
     disable_raw_mode()?;
     stdout().execute(LeaveAlternateScreen)?;
-    res
+    res?;
+
+    if state.finished && !state.cancelled {
+        let plan = build_full_installation_plan(&state.cfg);
+        let logs = if state.dry_run {
+            let exec = DryRunInstallExecutor::default();
+            execute_installation_plan(&plan, &exec)?
+        } else {
+            let exec = SystemInstallExecutor;
+            execute_installation_plan(&plan, &exec)?
+        };
+        println!(
+            "\nFurrytiesOS installation {} completed ({} steps executed).",
+            if state.dry_run { "dry-run" } else { "live run" },
+            logs.len()
+        );
+        for entry in &logs {
+            let tag = if entry.dry_run { "[DRY-RUN]" } else { "[OK]" };
+            println!("  {tag} {:?}: {}", entry.phase, entry.description);
+        }
+    }
+    Ok(())
 }

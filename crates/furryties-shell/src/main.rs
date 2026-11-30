@@ -117,6 +117,20 @@ async fn main() -> Result<()> {
         info!("connected to furrytiesd and synchronized initial state");
     }
 
+    if let Ok(Response::Outputs(outputs)) = comp_client.request(Request::GetOutputs).await {
+        shell.apply_outputs(&outputs);
+        info!(
+            output = %shell.surfaces.output_name,
+            width = shell.surfaces.output_width,
+            height = shell.surfaces.output_height,
+            scale = shell.surfaces.scale_factor,
+            "synchronized shell geometry from furryties-compositor"
+        );
+    }
+    if let Ok(Response::Workspaces(ws)) = comp_client.request(Request::GetWorkspaces).await {
+        shell.handle_ipc_event(furryties_ipc::protocol::Event::WorkspacesChanged(ws));
+    }
+
     let mut batch = RenderBatch::new();
     let mut frame_tick = tokio::time::interval(Duration::from_millis(16));
 

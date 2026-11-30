@@ -52,6 +52,51 @@ fn cli_parses_all_major_subcommands() {
     let c7 = Cli::try_parse_from(["furryties-ctl", "wallpaper", "resume"]).unwrap();
     assert!(matches!(c7.command, Command::Wallpaper { .. }));
 
+    let c8 = Cli::try_parse_from([
+        "furryties-ctl",
+        "wallpaper",
+        "/usr/share/backgrounds/furryties/default.mp4",
+    ])
+    .unwrap();
+    assert!(matches!(
+        c8.command,
+        Command::Wallpaper {
+            path: Some(_),
+            action: None
+        }
+    ));
+
+    let c9 = Cli::try_parse_from([
+        "furryties-ctl",
+        "notify",
+        "Build",
+        "FurrytiesOS ready",
+        "--urgency",
+        "critical",
+    ])
+    .unwrap();
+    assert!(matches!(c9.command, Command::Notify { .. }));
+
+    let c10 = Cli::try_parse_from(["furryties-ctl", "workspaces", "switch", "2"]).unwrap();
+    assert!(matches!(c10.command, Command::Workspaces { action: Some(_) }));
+
+    let c11 = Cli::try_parse_from([
+        "furryties-ctl",
+        "outputs",
+        "--set-scale",
+        "Virtual-1",
+        "--scale",
+        "1.25",
+    ])
+    .unwrap();
+    assert!(matches!(
+        c11.command,
+        Command::Outputs {
+            set_scale: Some(_),
+            scale: Some(_)
+        }
+    ));
+
     assert_eq!(parse_setting_value("true"), SettingValue::Bool(true));
     assert_eq!(parse_setting_value("42"), SettingValue::Int(42));
     assert_eq!(parse_setting_value("1.48"), SettingValue::Float(1.48));
@@ -64,7 +109,7 @@ fn formatters_colors_tables_and_completions() {
     let cc = ColorConfig::enabled();
     let sw = cc.swatch("#81C995");
     assert!(sw.contains("#81C995"));
-    assert_eq!(visible_width(&cc.bold("Furryties")), 4);
+    assert_eq!(visible_width(&cc.bold("Furryties")), 9);
     assert_eq!(render_sparkline(&[0.0, 0.5, 1.0]), "▁▅█");
 
     let kv = render_kv_table("Status", &[("Profile", cc.bold("dev-ai"))]);
@@ -138,6 +183,34 @@ async fn live_ipc_roundtrip_status_theme_info_and_doctor() {
     .unwrap();
     let out_theme = execute(cli_theme_offline).await.unwrap();
     assert!(out_theme.contains("FurrytiesOS Matugen HCT Palette"));
+
+    let cli_wp = Cli::try_parse_from([
+        "furryties-ctl",
+        "--socket",
+        sock.to_str().unwrap(),
+        "--json",
+        "wallpaper",
+        "/usr/share/backgrounds/furryties/default.mp4",
+    ])
+    .unwrap();
+    let out_wp = execute(cli_wp).await.unwrap();
+    assert!(out_wp.contains("\"kind\": \"live video\"") && out_wp.contains("default.mp4"));
+
+    let cli_mode = Cli::try_parse_from([
+        "furryties-ctl",
+        "--socket",
+        sock.to_str().unwrap(),
+        "--no-color",
+        "mode",
+        "gaming",
+    ])
+    .unwrap();
+    let out_mode = execute(cli_mode).await.unwrap();
+    assert!(out_mode.to_lowercase().contains("gaming"));
+
+    let cli_info = Cli::try_parse_from(["furryties-ctl", "--json", "info"]).unwrap();
+    let out_info = execute(cli_info).await.unwrap();
+    assert!(out_info.contains("FurrytiesOS"));
 
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&dir);

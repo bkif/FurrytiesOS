@@ -10,8 +10,12 @@ use crate::disk::{build_partition_plan_with_options, PartitionOptions, SwapMode}
 use crate::locale::{
     default_swiss_french_preset, render_locale_conf, render_vconsole_conf, render_xkb_environment,
 };
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::process::Command;
+use std::sync::Mutex;
 
 /// Kernel flavor selectable in `furryties-setup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -204,6 +208,7 @@ pub fn resolve_packages(cfg: &InstallConfig) -> Vec<&'static str> {
         "wayland",
         "mesa",
         "vulkan-icd-loader",
+        "ffmpeg",
         "terminus-font",
         "noto-fonts",
         "ttf-jetbrains-mono-nerd",
@@ -362,4 +367,204 @@ pub fn build_full_installation_plan(cfg: &InstallConfig) -> InstallationPlan {
         xkb_environment: render_xkb_environment(&cfg.xkb_layout, &cfg.xkb_variant),
         chroot_script: build_chroot_script(cfg),
     }
+}
+
+/// Execution phase within [`execute_installation_plan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InstallPhase {
+    PartitionAndMount,
+    Pacstrap,
+    SystemConfig,
+    Bootloader,
+    ChrootFinalize,
+}
+
+/// Structured audit entry produced for each executed (or simulated) installation step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallStepLog {
+    pub phase: InstallPhase,
+    pub description: String,
+    pub dry_run: bool,
+}
+
+/// Command & filesystem execution abstraction enabling safe dry-runs, unit testing,
+/// and live installation onto `/mnt`.
+pub trait InstallExecutor {
+    fn is_dry_run(&self) -> bool;
+    fn run_shell(&self, cmd: &str) -> Result<()>;
+    fn create_dir_all(&self, path: &Path) -> Result<()>;
+    fn write_file(&self, path: &Path, content: &str) -> Result<()>;
+}
+
+/// Non-destructive executor recording every command and target file without touching disks.
+#[derive(Debug, Default)]
+pub struct DryRunInstallExecutor {
+    pub recorded_commands: Mutex<Vec<String>>,
+    pub recorded_files: Mutex<Vec<String>>,
+}
+
+impl InstallExecutor for DryRunInstallExecutor {
+    fn is_dry_run(&self) -> bool {
+        true
+    }
+
+    fn run_shell(&self, cmd: &str) -> Result<()> {
+        if let Ok(mut guard) = self.recorded_commands.lock() {
+            guard.push(cmd.to_string());
+        }
+        Ok(())
+    }
+
+    fn create_dir_all(&self, _path: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    fn write_file(&self, path: &Path, _content: &str) -> Result<()> {
+        if let Ok(mut guard) = self.recorded_files.lock() {
+            guard.push(path.display().to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Live system executor running shell commands via `bash -euo pipefail -c` and writing
+/// generated configuration files directly into `/mnt`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemInstallExecutor;
+
+impl InstallExecutor for SystemInstallExecutor {
+    fn is_dry_run(&self) -> bool {
+        false
+    }
+
+    fn run_shell(&self, cmd: &str) -> Result<()> {
+        let status = Command::new("bash")
+            .args(["-euo", "pipefail", "-c", cmd])
+            .status()
+            .with_context(|| format!("failed to spawn installer command: {cmd}"))?;
+        if !status.success() {
+            anyhow::bail!("installer command exited with status {status}: {cmd}");
+        }
+        Ok(())
+    }
+
+    fn create_dir_all(&self, path: &Path) -> Result<()> {
+        std::fs::create_dir_all(path)
+            .with_context(|| format!("failed to create directory {}", path.display()))
+    }
+
+    fn write_file(&self, path: &Path, content: &str) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create parent dir {}", parent.display()))?;
+        }
+        std::fs::write(path, content)
+            .with_context(|| format!("failed to write {}", path.display()))
+    }
+}
+
+/// Executes all five phases of an [`InstallationPlan`] using the provided [`InstallExecutor`]:
+/// 1. GPT / LUKS2 / Btrfs subvolume partitioning and `/mnt` mounting
+/// 2. `pacstrap -K /mnt` package installation
+/// 3. Writing `/mnt/etc/{fstab,locale.conf,vconsole.conf,environment}`
+/// 4. Writing `systemd-boot` or `GRUB2` bootloader configuration files
+/// 5. Executing the post-install script inside `arch-chroot /mnt` and cleaning up
+pub fn execute_installation_plan(
+    plan: &InstallationPlan,
+    executor: &dyn InstallExecutor,
+) -> Result<Vec<InstallStepLog>> {
+    let mut logs = Vec::new();
+    let dry_run = executor.is_dry_run();
+
+    // Phase 1: Partitioning, LUKS2 formatting, and Btrfs subvolume mounting
+    for cmd in &plan.partition_commands {
+        executor.run_shell(cmd)?;
+        logs.push(InstallStepLog {
+            phase: InstallPhase::PartitionAndMount,
+            description: cmd.clone(),
+            dry_run,
+        });
+    }
+
+    // Phase 2: Base + GPU + desktop/gaming/dev-ai pacstrap
+    let pacstrap_cmd = format!("pacstrap -K /mnt {}", plan.packages.join(" "));
+    executor.run_shell(&pacstrap_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::Pacstrap,
+        description: pacstrap_cmd,
+        dry_run,
+    });
+
+    // Phase 3: System configuration files under /mnt/etc
+    let etc_files = [
+        (Path::new("/mnt/etc/fstab"), plan.fstab.as_str()),
+        (Path::new("/mnt/etc/locale.conf"), plan.locale_conf.as_str()),
+        (Path::new("/mnt/etc/vconsole.conf"), plan.vconsole_conf.as_str()),
+        (Path::new("/mnt/etc/environment"), plan.xkb_environment.as_str()),
+    ];
+    for (path, content) in etc_files {
+        executor.write_file(path, content)?;
+        logs.push(InstallStepLog {
+            phase: InstallPhase::SystemConfig,
+            description: format!("write {}", path.display()),
+            dry_run,
+        });
+    }
+
+    // Phase 4: Bootloader configuration files
+    match plan.config.bootloader {
+        BootloaderKind::SystemdBoot => {
+            executor.create_dir_all(Path::new("/mnt/boot/loader/entries"))?;
+            let boot_files = [
+                (Path::new("/mnt/boot/loader/loader.conf"), plan.loader_conf.as_str()),
+                (
+                    Path::new("/mnt/boot/loader/entries/furryties.conf"),
+                    plan.primary_boot_entry.as_str(),
+                ),
+                (
+                    Path::new("/mnt/boot/loader/entries/furryties-fallback.conf"),
+                    plan.fallback_boot_entry.as_str(),
+                ),
+            ];
+            for (path, content) in boot_files {
+                executor.write_file(path, content)?;
+                logs.push(InstallStepLog {
+                    phase: InstallPhase::Bootloader,
+                    description: format!("write {}", path.display()),
+                    dry_run,
+                });
+            }
+        }
+        BootloaderKind::Grub2 => {
+            if let Some(ref grub_defaults) = plan.grub_defaults {
+                let path = Path::new("/mnt/etc/default/grub");
+                executor.write_file(path, grub_defaults)?;
+                logs.push(InstallStepLog {
+                    phase: InstallPhase::Bootloader,
+                    description: format!("write {}", path.display()),
+                    dry_run,
+                });
+            }
+        }
+    }
+
+    // Phase 5: Write & execute chroot finalization script
+    let chroot_script_path = Path::new("/mnt/root/furryties-chroot-install.sh");
+    executor.write_file(chroot_script_path, &plan.chroot_script)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::ChrootFinalize,
+        description: format!("write {}", chroot_script_path.display()),
+        dry_run,
+    });
+
+    let chroot_cmd =
+        "arch-chroot /mnt bash -euo pipefail /root/furryties-chroot-install.sh && rm -f /mnt/root/furryties-chroot-install.sh";
+    executor.run_shell(chroot_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::ChrootFinalize,
+        description: chroot_cmd.into(),
+        dry_run,
+    });
+
+    Ok(logs)
 }

@@ -459,3 +459,40 @@ async fn daemon_handler_dispatches_extended_rpcs() {
     .await;
     assert_eq!(r4, Response::Ok);
 }
+
+#[tokio::test]
+async fn set_profile_persists_daemon_config_and_emits_glass_hint() {
+    let cfg_path = std::env::temp_dir().join(format!(
+        "furrytiesd-profile-persist-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let (ev_tx, mut ev_rx) = broadcast::channel::<Event>(32);
+    let state = SharedDaemonState::with_config_path(ev_tx, DaemonConfig::default(), cfg_path.clone());
+    let pm = Arc::new(Mutex::new(ProfileManager::new(Box::new(MockExecutor {
+        gov: StdMutex::new("schedutil".into()),
+        epp: StdMutex::new("balance_performance".into()),
+        active_units: StdMutex::new(HashSet::new()),
+        fail_on_unit: None,
+    }))));
+
+    let resp = handle_request(
+        state.clone(),
+        Arc::clone(&pm),
+        Request::SetProfile(PerformanceProfile::Silent),
+    )
+    .await;
+    assert_eq!(resp, Response::Ok);
+    assert_eq!(
+        ev_rx.recv().await.unwrap(),
+        Event::ProfileChanged(PerformanceProfile::Silent)
+    );
+    let glass_ev = ev_rx.recv().await.unwrap();
+    assert!(matches!(
+        glass_ev,
+        Event::GlassParamsUpdated(u) if (u.blur_radius - 8.0).abs() < 0.01
+    ));
+
+    let persisted = DaemonConfig::load_or_default(&cfg_path);
+    assert_eq!(persisted.default_profile, PerformanceProfile::Silent);
+    let _ = fs::remove_file(&cfg_path);
+}

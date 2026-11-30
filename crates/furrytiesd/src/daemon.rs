@@ -14,7 +14,7 @@ use furryties_ipc::protocol::{Event, Request, Response, WireFormat};
 use furryties_ipc::resolve_daemon_socket_path;
 use furryties_ipc::router::IpcRouter;
 use furryties_ipc::server::{IpcServer, ServerConfig};
-use furryties_ipc::types::{NotificationPayload, NotificationUrgency};
+use furryties_ipc::types::{NotificationPayload, NotificationUrgency, PerformanceProfile};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,7 +45,11 @@ pub async fn run_daemon() -> Result<()> {
     server_cfg.socket_mode = Some(0o666);
 
     let server = Arc::new(IpcServer::with_config(server_cfg));
-    let shared = SharedDaemonState::with_config(server.event_sender(), initial_cfg.clone());
+    let shared = SharedDaemonState::with_config_path(
+        server.event_sender(),
+        initial_cfg.clone(),
+        config_path.clone(),
+    );
     let profile_mgr = Arc::new(Mutex::new(ProfileManager::new(Box::new(
         if initial_cfg.best_effort_profiles {
             SystemProfileExecutor::best_effort()
@@ -305,8 +309,37 @@ pub async fn handle_request(
         Request::SetProfile(profile) => {
             let report = profile_mgr.lock().await.apply_atomic(profile);
             if report.committed {
-                state.inner.write().await.profile = profile;
+                let (updated_glass, persist_job) = {
+                    let mut guard = state.inner.write().await;
+                    guard.profile = profile;
+                    guard.settings.profile = profile;
+                    guard.config.default_profile = profile;
+                    // Adjust Liquid Glass blur shader quality hint per performance profile:
+                    // Gaming trims blur radius for minimum frame latency, Silent trims GPU load,
+                    // and DevAi uses the full Liquid Glass optical blur radius.
+                    guard.theme.glass.blur_radius = match profile {
+                        PerformanceProfile::Gaming => 10.0,
+                        PerformanceProfile::DevAi => 18.0,
+                        PerformanceProfile::Silent => 8.0,
+                    };
+                    guard.settings.glass = guard.theme.glass;
+                    let job = guard
+                        .config_path
+                        .clone()
+                        .map(|p| (p, guard.config.clone()));
+                    (guard.theme.glass, job)
+                };
+                if let Some((path, cfg_snapshot)) = persist_job {
+                    if let Err(err) = cfg_snapshot.save_atomic(&path) {
+                        warn!(
+                            path = %path.display(),
+                            error = %err,
+                            "failed to persist active profile to daemon config"
+                        );
+                    }
+                }
                 state.broadcast(Event::ProfileChanged(profile));
+                state.broadcast(Event::GlassParamsUpdated(updated_glass));
                 Response::Ok
             } else {
                 Response::Error(format!(
