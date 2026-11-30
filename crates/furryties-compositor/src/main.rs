@@ -4,12 +4,20 @@
 
 use anyhow::Result;
 use clap::Parser;
-use furryties_compositor::backend::drm::{DrmBackend, DrmModesetMode, DrmScanoutSession};
+use furryties_compositor::backend::drm::{
+    blit_rgba_cover_to_xrgb8888, composite_batch_onto_xrgb8888, DrmBackend, DrmModesetMode,
+    DrmScanoutSession,
+};
 use furryties_compositor::backend::headless::HeadlessBackend;
 use furryties_compositor::backend::winit::WinitBackend;
 use furryties_compositor::backend::BackendKind;
+use furryties_compositor::drm_blitter::{DirtyRectCoalescer, DumbBufferSwapchain};
 use furryties_compositor::ipc_bridge;
+use furryties_compositor::render::wallpaper_pass::WallpaperRenderPass;
 use furryties_compositor::state::FurrytiesCompositorState;
+use furryties_ipc::types::ThemeTokens;
+use furryties_ui::math::Rect;
+use furryties_ui::renderer::batch::GpuDrawBatch;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -86,6 +94,8 @@ async fn main() -> Result<()> {
         }
     };
 
+    let init_w = output.width.max(1);
+    let init_h = output.height.max(1);
     info!(?kind, output = %output.name, width = output.width, height = output.height, "starting furryties-compositor");
     let state = Arc::new(RwLock::new(FurrytiesCompositorState::new(kind, output)));
     {
@@ -102,6 +112,10 @@ async fn main() -> Result<()> {
     }
 
     let drm_session = Arc::new(Mutex::new(drm_session));
+    let software_fb = Arc::new(Mutex::new((
+        DumbBufferSwapchain::new(init_w, init_h, 64),
+        DirtyRectCoalescer::new(init_w, init_h, 32),
+    )));
 
     // Present Frame 0 immediately (poster frame / procedural backdrop) so graphical scanout
     // replaces tty1 console output without waiting for the first decoded video frame.
@@ -109,12 +123,15 @@ async fn main() -> Result<()> {
         let mut st = state.write().await;
         st.damage.mark_full_damage();
         let (batch, _stats) = st.build_frame_batch();
-        let _ = st.damage.commit_frame(0);
-        if let Ok(mut guard) = drm_session.lock() {
-            if let Some(sess) = guard.as_mut() {
-                sess.present_frame(&st.wallpaper_pass, &batch, &st.theme);
-            }
-        }
+        let damage_rects = st.damage.commit_frame(0);
+        present_compositor_frame(
+            &drm_session,
+            &software_fb,
+            &st.wallpaper_pass,
+            &batch,
+            &st.theme,
+            &damage_rects,
+        );
     }
 
     // Continuous frame & live video wallpaper scheduler:
@@ -123,6 +140,7 @@ async fn main() -> Result<()> {
     //   animations and looping video wallpaper present continuously even with zero input.
     let anim_state = Arc::clone(&state);
     let anim_drm = Arc::clone(&drm_session);
+    let anim_sw = Arc::clone(&software_fb);
     let video_redraw = state
         .read()
         .await
@@ -142,12 +160,15 @@ async fn main() -> Result<()> {
                     let needs_present = st.step_animations(tick_dt);
                     if needs_present {
                         let (batch, _stats) = st.build_frame_batch();
-                        let _ = st.damage.commit_frame(1);
-                        if let Ok(mut guard) = anim_drm.lock() {
-                            if let Some(sess) = guard.as_mut() {
-                                sess.present_frame(&st.wallpaper_pass, &batch, &st.theme);
-                            }
-                        }
+                        let damage_rects = st.damage.commit_frame(1);
+                        present_compositor_frame(
+                            &anim_drm,
+                            &anim_sw,
+                            &st.wallpaper_pass,
+                            &batch,
+                            &st.theme,
+                            &damage_rects,
+                        );
                     }
                 }
                 _ = video_redraw.notified() => {
@@ -155,12 +176,15 @@ async fn main() -> Result<()> {
                     if st.wallpaper_pass.poll_video_frame() {
                         st.damage.mark_full_damage();
                         let (batch, _stats) = st.build_frame_batch();
-                        let _ = st.damage.commit_frame(1);
-                        if let Ok(mut guard) = anim_drm.lock() {
-                            if let Some(sess) = guard.as_mut() {
-                                sess.present_frame(&st.wallpaper_pass, &batch, &st.theme);
-                            }
-                        }
+                        let damage_rects = st.damage.commit_frame(1);
+                        present_compositor_frame(
+                            &anim_drm,
+                            &anim_sw,
+                            &st.wallpaper_pass,
+                            &batch,
+                            &st.theme,
+                            &damage_rects,
+                        );
                     }
                 }
             }
@@ -209,5 +233,60 @@ async fn run_until_shutdown(state: Arc<RwLock<FurrytiesCompositorState>>) -> Res
                 Ok(())
             }
         }
+    }
+}
+
+/// Presents a rendered compositor frame either directly to the active DRM/KMS scanout session
+/// (with coalesced `drmModeDirtyFB` damage clips) or to the pitch-aligned software
+/// [`DumbBufferSwapchain`] when running in headless/nested fallback mode.
+fn present_compositor_frame(
+    drm_session: &Arc<Mutex<Option<DrmScanoutSession>>>,
+    software_fb: &Arc<Mutex<(DumbBufferSwapchain, DirtyRectCoalescer)>>,
+    wallpaper: &WallpaperRenderPass,
+    batch: &GpuDrawBatch,
+    theme: &ThemeTokens,
+    damage_rects: &[Rect],
+) {
+    if let Ok(mut guard) = drm_session.lock() {
+        if let Some(sess) = guard.as_mut() {
+            sess.present_frame_with_damage(wallpaper, batch, theme, damage_rects);
+            return;
+        }
+    }
+
+    if let Ok(mut sw_guard) = software_fb.lock() {
+        let (swapchain, coalescer) = &mut *sw_guard;
+        coalescer.clear();
+        if damage_rects.is_empty() {
+            coalescer.mark_full();
+        } else {
+            for &rect in damage_rects {
+                coalescer.push(rect);
+            }
+            if coalescer.clips().is_empty() {
+                coalescer.mark_full();
+            }
+        }
+        let _clips = coalescer.take_clips();
+        {
+            let canvas = swapchain.back_canvas();
+            let w = canvas.width;
+            let h = canvas.height;
+            let pitch = canvas.pitch_bytes;
+            let pixels: &mut [u8] = canvas.data;
+            blit_rgba_cover_to_xrgb8888(
+                &wallpaper.texture.rgba,
+                wallpaper.texture.width,
+                wallpaper.texture.height,
+                wallpaper.uv_rect,
+                wallpaper.dim_factor,
+                pixels,
+                w,
+                h,
+                pitch,
+            );
+            composite_batch_onto_xrgb8888(batch, pixels, w, h, pitch);
+        }
+        let _frame = swapchain.swap();
     }
 }

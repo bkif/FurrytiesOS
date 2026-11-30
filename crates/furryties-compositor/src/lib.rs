@@ -5,6 +5,7 @@
 
 pub mod backend;
 pub mod drm_blitter;
+pub mod gestures;
 pub mod input;
 pub mod ipc_bridge;
 pub mod layout;

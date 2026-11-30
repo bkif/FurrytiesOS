@@ -451,13 +451,14 @@ impl PackageDagPlanner {
         dep: &DepConstraint,
         selected: &BTreeMap<String, &'a DagPackageMeta>,
     ) -> Option<&'a str> {
-        if let Some(exact) = selected.get(&dep.name) {
+        if let Some(&exact) = selected.get(&dep.name) {
             if dep.is_satisfied_by(&exact.version) {
                 return Some(exact.name.as_str());
             }
         }
         selected
             .values()
+            .copied()
             .find(|pkg| self.pkg_satisfies(pkg, dep))
             .map(|pkg| pkg.name.as_str())
     }

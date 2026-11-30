@@ -11,8 +11,10 @@
 
 use crate::backend::vt::VtGuard;
 use crate::backend::OutputInfo;
+use crate::drm_blitter::{DamageClipRect, DirtyRectCoalescer, Xrgb8888Canvas};
 use crate::render::wallpaper_pass::WallpaperRenderPass;
 use furryties_ipc::types::ThemeTokens;
+use furryties_ui::math::Rect;
 use furryties_ui::renderer::batch::GpuDrawBatch;
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
@@ -704,17 +706,35 @@ pub fn composite_batch_onto_xrgb8888(
         );
     }
 
-    for glass in &batch.glass_instances {
-        blend_rect_xrgb8888(dst, dst_w, dst_h, dst_pitch, glass.rect, glass.tint_rgba, 0.0);
-        blend_rect_xrgb8888(
-            dst,
-            dst_w,
-            dst_h,
-            dst_pitch,
-            glass.rect,
-            glass.rim_rgba,
-            1.5,
-        );
+    if !batch.glass_instances.is_empty() {
+        let mut composited_with_canvas = false;
+        if let Ok(mut canvas) = Xrgb8888Canvas::new(dst_w, dst_h, dst_pitch, dst) {
+            for glass in &batch.glass_instances {
+                let corner_radius =
+                    (glass.radii[0] + glass.radii[1] + glass.radii[2] + glass.radii[3]) * 0.25;
+                canvas.blend_rounded_glass_rect(
+                    Rect::new(glass.rect[0], glass.rect[1], glass.rect[2], glass.rect[3]),
+                    corner_radius,
+                    glass.tint_rgba,
+                    glass.rim_rgba,
+                );
+            }
+            composited_with_canvas = true;
+        }
+        if !composited_with_canvas {
+            for glass in &batch.glass_instances {
+                blend_rect_xrgb8888(dst, dst_w, dst_h, dst_pitch, glass.rect, glass.tint_rgba, 0.0);
+                blend_rect_xrgb8888(
+                    dst,
+                    dst_w,
+                    dst_h,
+                    dst_pitch,
+                    glass.rect,
+                    glass.rim_rgba,
+                    1.5,
+                );
+            }
+        }
     }
 }
 
@@ -941,6 +961,7 @@ pub struct DrmScanoutSession {
     dirtyfb_supported: bool,
     #[cfg(target_os = "linux")]
     presented_frames: u64,
+    dirty_coalescer: DirtyRectCoalescer,
     output: OutputInfo,
 }
 
@@ -1093,6 +1114,7 @@ impl DrmScanoutSession {
                 vt_guard,
                 dirtyfb_supported,
                 presented_frames: 0,
+                dirty_coalescer: DirtyRectCoalescer::new(w, h, 32),
                 output,
             })
         }
@@ -1109,20 +1131,55 @@ impl DrmScanoutSession {
         self.output.clone()
     }
 
+    /// Coalesces logical damage rectangles into integer `drmModeDirtyFB` clips bounded by
+    /// the active scanout resolution.
+    pub fn coalesce_damage_clips(
+        &mut self,
+        damage_rects: &[Rect],
+        force_full: bool,
+    ) -> Vec<DamageClipRect> {
+        self.dirty_coalescer.clear();
+        if force_full || damage_rects.is_empty() {
+            self.dirty_coalescer.mark_full();
+        } else {
+            for &rect in damage_rects {
+                self.dirty_coalescer.push(rect);
+            }
+            if self.dirty_coalescer.clips().is_empty() {
+                self.dirty_coalescer.mark_full();
+            }
+        }
+        self.dirty_coalescer.take_clips()
+    }
+
     /// Renders the latest wallpaper frame and Liquid Glass/window [`GpuDrawBatch`] into the
     /// back dumb framebuffer and flushes scanout updates to the DRM CRTC (`drmModeSetCrtc` /
-    /// `drmModePageFlip` + `drmModeDirtyFB`).
+    /// `drmModePageFlip` + `drmModeDirtyFB`) with full-screen damage.
     pub fn present_frame(
         &mut self,
         wallpaper: &WallpaperRenderPass,
         batch: &GpuDrawBatch,
+        theme: &ThemeTokens,
+    ) {
+        self.present_frame_with_damage(wallpaper, batch, theme, &[]);
+    }
+
+    /// Renders the latest wallpaper frame and Liquid Glass/window [`GpuDrawBatch`] into the
+    /// back dumb framebuffer and flushes coalesced `damage_rects` via `drmModeDirtyFB`.
+    pub fn present_frame_with_damage(
+        &mut self,
+        wallpaper: &WallpaperRenderPass,
+        batch: &GpuDrawBatch,
         _theme: &ThemeTokens,
+        damage_rects: &[Rect],
     ) {
         #[cfg(target_os = "linux")]
         {
             if self.buffers.is_empty() {
                 return;
             }
+            let force_full = self.presented_frames == 0 || damage_rects.is_empty();
+            let clips = self.coalesce_damage_clips(damage_rects, force_full);
             let back_idx = (self.front_idx + 1) % self.buffers.len();
             let (fb_id, width, height) = {
                 let buf = &mut self.buffers[back_idx];
@@ -1158,11 +1215,18 @@ impl DrmScanoutSession {
                         );
                     }
                     if self.dirtyfb_supported {
-                        if let Err(errno) = drm_dirty_fb(self.fd, fb_id, width, height) {
+                        if let Err(errno) =
+                            drm_dirty_fb_clips(self.fd, fb_id, &clips, width, height)
+                        {
                             if should_ignore_dirtyfb_errno(errno) {
                                 self.dirtyfb_supported = false;
                             } else {
-                                debug!(errno, fb_id, "drmModeDirtyFB returned error");
+                                debug!(
+                                    errno,
+                                    fb_id,
+                                    clips = clips.len(),
+                                    "drmModeDirtyFB returned error"
+                                );
                             }
                         }
                     }
@@ -1193,7 +1257,9 @@ impl DrmScanoutSession {
                         }
                     }
                     if self.dirtyfb_supported {
-                        if let Err(errno) = drm_dirty_fb(self.fd, fb_id, width, height) {
+                        if let Err(errno) =
+                            drm_dirty_fb_clips(self.fd, fb_id, &clips, width, height)
+                        {
                             if should_ignore_dirtyfb_errno(errno) {
                                 self.dirtyfb_supported = false;
                             }
@@ -1210,6 +1276,7 @@ impl DrmScanoutSession {
                     width,
                     height,
                     fb_id,
+                    clips = clips.len(),
                     "presented initial graphical frame to DRM/KMS scanout"
                 );
             }
@@ -1217,6 +1284,7 @@ impl DrmScanoutSession {
 
         #[cfg(not(target_os = "linux"))]
         {
+            let _ = self.coalesce_damage_clips(damage_rects, true);
             let _ = (wallpaper, batch, _theme);
         }
     }
@@ -1404,20 +1472,55 @@ fn drm_set_crtc(
     ioctl_abi::drm_ioctl(fd, ioctl_abi::DRM_IOCTL_MODE_SETCRTC, &mut crtc)
 }
 
+fn damage_clips_to_drm_rects(
+    clips: &[DamageClipRect],
+    width: u32,
+    height: u32,
+) -> Vec<DrmClipRect> {
+    let mut out: Vec<DrmClipRect> = clips
+        .iter()
+        .filter_map(|c| {
+            let x1 = c.x1.min(width).min(u16::MAX as u32) as u16;
+            let y1 = c.y1.min(height).min(u16::MAX as u32) as u16;
+            let x2 = c.x2.min(width).min(u16::MAX as u32) as u16;
+            let y2 = c.y2.min(height).min(u16::MAX as u32) as u16;
+            if x2 > x1 && y2 > y1 {
+                Some(DrmClipRect { x1, y1, x2, y2 })
+            } else {
+                None
+            }
+        })
+        .collect();
+    if out.is_empty() && width > 0 && height > 0 {
+        out.push(DrmClipRect {
+            x1: 0,
+            y1: 0,
+            x2: width.min(u16::MAX as u32) as u16,
+            y2: height.min(u16::MAX as u32) as u16,
+        });
+    }
+    out
+}
+
 #[cfg(target_os = "linux")]
-fn drm_dirty_fb(fd: i32, fb_id: u32, width: u32, height: u32) -> Result<(), i32> {
-    let full_clip = [DrmClipRect {
-        x1: 0,
-        y1: 0,
-        x2: width.min(u16::MAX as u32) as u16,
-        y2: height.min(u16::MAX as u32) as u16,
-    }];
+fn drm_dirty_fb_clips(
+    fd: i32,
+    fb_id: u32,
+    clips: &[DamageClipRect],
+    width: u32,
+    height: u32,
+) -> Result<(), i32> {
+    let drm_clips = damage_clips_to_drm_rects(clips, width, height);
     let mut dirty = DrmModeFbDirtyCmd {
         fb_id,
         flags: 0,
         color: 0,
-        num_clips: 1,
-        clips_ptr: full_clip.as_ptr() as u64,
+        num_clips: drm_clips.len() as u32,
+        clips_ptr: if drm_clips.is_empty() {
+            0
+        } else {
+            drm_clips.as_ptr() as u64
+        },
     };
     match ioctl_abi::drm_ioctl(fd, ioctl_abi::DRM_IOCTL_MODE_DIRTYFB, &mut dirty) {
         Ok(()) => Ok(()),
@@ -1434,6 +1537,11 @@ fn drm_dirty_fb(fd: i32, fb_id: u32, width: u32, height: u32) -> Result<(), i32>
         }
         Err(errno) => Err(errno),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn drm_dirty_fb(fd: i32, fb_id: u32, width: u32, height: u32) -> Result<(), i32> {
+    drm_dirty_fb_clips(fd, fb_id, &[], width, height)
 }
 
 fn env_truthy(key: &str) -> bool {
@@ -1460,7 +1568,7 @@ fn detect_drm_driver(card_name: &str) -> String {
 mod tests {
     use super::*;
     use furryties_ipc::types::LiquidGlassUniforms;
-    use furryties_ui::math::{ColorRGBA, CornerRadii, Rect};
+    use furryties_ui::math::{ColorRGBA, CornerRadii};
 
     #[test]
     fn blit_rgba_to_xrgb8888_respects_pitch_stride_and_channel_swizzle() {
@@ -1578,5 +1686,23 @@ mod tests {
         let picked = choose_connector_mode(&[m_small, m_pref]).expect("mode");
         assert_eq!((picked.hdisplay, picked.vdisplay), (1280, 800));
         assert_eq!(picked.refresh_mhz(), 60_000);
+    }
+
+    #[test]
+    fn damage_clips_convert_to_clamped_drm_clip_rects() {
+        let mut coalescer = DirtyRectCoalescer::new(1280, 800, 16);
+        coalescer.push(Rect::new(10.0, 20.0, 100.0, 50.0));
+        coalescer.push(Rect::new(50.0, 40.0, 80.0, 60.0));
+        let clips = coalescer.take_clips();
+        let drm_rects = damage_clips_to_drm_rects(&clips, 1280, 800);
+        assert_eq!(drm_rects.len(), 1);
+        assert_eq!(
+            (drm_rects[0].x1, drm_rects[0].y1, drm_rects[0].x2, drm_rects[0].y2),
+            (10, 20, 130, 100)
+        );
+
+        let full = damage_clips_to_drm_rects(&[], 1280, 800);
+        assert_eq!(full.len(), 1);
+        assert_eq!((full[0].x1, full[0].y1, full[0].x2, full[0].y2), (0, 0, 1280, 800));
     }
 }

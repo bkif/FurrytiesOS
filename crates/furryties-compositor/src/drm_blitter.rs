@@ -282,14 +282,14 @@ impl<'a> Xrgb8888Canvas<'a> {
         let cy = rect.y + half_h;
         let radius = corner_radius.clamp(0.0, half_w.min(half_h));
 
-        let tint_r = (tint_rgba[0].clamp(0.0, 1.0) * 255.0) as f32;
-        let tint_g = (tint_rgba[1].clamp(0.0, 1.0) * 255.0) as f32;
-        let tint_b = (tint_rgba[2].clamp(0.0, 1.0) * 255.0) as f32;
+        let tint_r = tint_rgba[0].clamp(0.0, 1.0) * 255.0;
+        let tint_g = tint_rgba[1].clamp(0.0, 1.0) * 255.0;
+        let tint_b = tint_rgba[2].clamp(0.0, 1.0) * 255.0;
         let tint_a = tint_rgba[3].clamp(0.0, 1.0);
 
-        let rim_r = (rim_rgba[0].clamp(0.0, 1.0) * 255.0) as f32;
-        let rim_g = (rim_rgba[1].clamp(0.0, 1.0) * 255.0) as f32;
-        let rim_b = (rim_rgba[2].clamp(0.0, 1.0) * 255.0) as f32;
+        let rim_r = rim_rgba[0].clamp(0.0, 1.0) * 255.0;
+        let rim_g = rim_rgba[1].clamp(0.0, 1.0) * 255.0;
+        let rim_b = rim_rgba[2].clamp(0.0, 1.0) * 255.0;
         let rim_a = rim_rgba[3].clamp(0.0, 1.0);
 
         for y in clip.y1..clip.y2 {
