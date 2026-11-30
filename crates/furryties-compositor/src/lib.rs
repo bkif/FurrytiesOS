@@ -4,6 +4,7 @@
 //! Liquid Glass scene graph compilation, and compositor state orchestration.
 
 pub mod backend;
+pub mod drm_blitter;
 pub mod input;
 pub mod ipc_bridge;
 pub mod layout;

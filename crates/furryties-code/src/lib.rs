@@ -2,6 +2,7 @@
 
 pub mod buffer;
 pub mod lsp;
+pub mod replace_engine;
 pub mod search;
 pub mod syntax;
 pub mod ui;

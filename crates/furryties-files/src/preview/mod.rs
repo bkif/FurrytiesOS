@@ -6,6 +6,7 @@ pub mod hex;
 pub mod image_meta;
 pub mod syntax;
 pub mod text;
+pub mod video_meta;
 
 use crate::fs_ops::archive::{inspect_archive, ArchiveSummary};
 use crate::fs_ops::listing::{categorize_entry, FileCategory};

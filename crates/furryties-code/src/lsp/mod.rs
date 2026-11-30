@@ -3,6 +3,7 @@
 pub mod client;
 pub mod completion;
 pub mod diagnostics;
+pub mod jsonrpc;
 pub mod protocol;
 
 pub use client::{file_uri_to_path, path_to_file_uri, LspClientSession, LspLifecycle};

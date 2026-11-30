@@ -1,6 +1,7 @@
 //! `furryties-shell` — FurrytiesOS Liquid Glass desktop shell library (`wlr-layer-shell` host).
 
 pub mod audio_mixer;
+pub mod calendar_media_popover;
 pub mod clipboard_history;
 pub mod control_center;
 pub mod dock;

@@ -5,8 +5,10 @@
 pub mod alerts;
 pub mod export;
 pub mod history;
+pub mod proc_tree_view;
 pub mod processes;
 pub mod sensors;
+pub mod sparklines;
 pub mod ui;
 
 use crate::alerts::{AlertEngine, AlertEvent, AlertInput};

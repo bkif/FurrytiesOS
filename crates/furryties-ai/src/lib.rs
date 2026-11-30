@@ -4,7 +4,9 @@
 //! and Liquid Glass `furryties-ui` drawer.
 
 pub mod actions;
+pub mod bm25_rag;
 pub mod context;
+pub mod conversation_store;
 pub mod ollama;
 pub mod ui;
 

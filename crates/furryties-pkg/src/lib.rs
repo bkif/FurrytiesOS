@@ -5,7 +5,9 @@
 pub mod alpm;
 pub mod aur;
 pub mod cache;
+pub mod dag_planner;
 pub mod mirrorlist;
+pub mod orphans;
 pub mod resolver;
 pub mod snapshots;
 pub mod transaction;

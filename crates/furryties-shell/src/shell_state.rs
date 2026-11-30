@@ -3,6 +3,7 @@
 //! and 60fps `RenderBatch` composition.
 
 use crate::audio_mixer::AudioMixerPanel;
+use crate::calendar_media_popover::CalendarMediaPopover;
 use crate::clipboard_history::ClipboardHistory;
 use crate::control_center::ControlCenter;
 use crate::dock::{Dock, DockClickOutcome};
@@ -57,6 +58,7 @@ pub struct ShellState {
     pub switcher: WindowSwitcher,
     pub lockscreen: LockScreen,
     pub audio_mixer: AudioMixerPanel,
+    pub calendar_media: CalendarMediaPopover,
     pub network_popover: NetworkPopover,
     pub clipboard_history: ClipboardHistory,
     pub power_menu: PowerMenuOverlay,
@@ -80,6 +82,7 @@ impl ShellState {
             switcher: WindowSwitcher::new(),
             lockscreen: LockScreen::new(),
             audio_mixer: AudioMixerPanel::new(),
+            calendar_media: CalendarMediaPopover::default(),
             network_popover: NetworkPopover::new(),
             clipboard_history: ClipboardHistory::default(),
             power_menu: PowerMenuOverlay::new(),
@@ -289,6 +292,7 @@ impl ShellState {
         self.notifications.drawer.close();
         self.switcher.cancel();
         self.audio_mixer.visible = false;
+        self.calendar_media.close();
         self.network_popover.close();
         self.clipboard_history.visible = false;
         self.power_menu.close();
@@ -305,6 +309,14 @@ impl ShellState {
             }
             "shell:toggle_audio_mixer" => {
                 self.audio_mixer.visible = !self.audio_mixer.visible;
+                return;
+            }
+            "shell:toggle_calendar_media" => {
+                if self.calendar_media.visible {
+                    self.calendar_media.close();
+                } else {
+                    self.calendar_media.open();
+                }
                 return;
             }
             "shell:toggle_network_popover" => {
@@ -442,6 +454,7 @@ impl ShellState {
         self.dock.step_for_viewport(self.surfaces.output_width, dt);
         self.control_center.step(dt);
         self.notifications.step(dt);
+        self.calendar_media.step(dt);
         self.osd.step(dt);
         if let Some(cmd) = self.power_menu.step(dt) {
             match cmd {
