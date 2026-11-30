@@ -37,7 +37,18 @@ impl CommandContext {
 pub async fn execute(cli: Cli) -> Result<String> {
     let ctx = CommandContext::from_cli(&cli);
     match cli.command {
-        Command::Status { detailed } => system::cmd_status(&ctx, detailed).await,
+        Command::Status {
+            detailed,
+            watch,
+            interval_ms,
+            count,
+        } => {
+            if watch {
+                system::cmd_status_watch(&ctx, detailed, interval_ms, count).await
+            } else {
+                system::cmd_status(&ctx, detailed).await
+            }
+        }
         Command::Mode { profile } => system::cmd_mode(&ctx, profile).await,
         Command::Info => system::cmd_info(&ctx),
         Command::Doctor => system::cmd_doctor(&ctx).await,

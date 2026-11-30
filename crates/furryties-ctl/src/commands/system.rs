@@ -12,6 +12,35 @@ use furryties_ipc::types::PerformanceProfile;
 use serde::Serialize;
 use std::path::Path;
 
+/// Streams live status snapshots at `interval_ms` intervals until `Ctrl+C` or `count` frames.
+pub async fn cmd_status_watch(
+    ctx: &CommandContext,
+    detailed: bool,
+    interval_ms: u64,
+    count: Option<usize>,
+) -> Result<String> {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(interval_ms.max(100)));
+    let mut rendered = String::new();
+    let max_frames = count.unwrap_or(usize::MAX);
+    for idx in 0..max_frames {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            _ = ticker.tick() => {
+                let frame = cmd_status(ctx, detailed).await?;
+                if count.is_some() {
+                    rendered.push_str(&frame);
+                } else {
+                    if idx > 0 && !ctx.output.is_json() {
+                        print!("\x1b[2J\x1b[H");
+                    }
+                    print!("{frame}");
+                }
+            }
+        }
+    }
+    Ok(rendered)
+}
+
 pub async fn cmd_status(ctx: &CommandContext, detailed: bool) -> Result<String> {
     let resp = IpcClient::oneshot(&ctx.socket, Request::GetStatus, WireFormat::Json, ctx.timeout)
         .await

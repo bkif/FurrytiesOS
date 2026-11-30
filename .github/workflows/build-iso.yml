@@ -43,12 +43,21 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Cache Rust Toolchain & Workspace Dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "furryties-arch-release"
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Build Rust Workspace and ArchISO in archlinux:latest Container
         run: |
+          mkdir -p "${HOME}/.cargo"
           docker run --rm --privileged \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${HOME}/.cargo:/root/.cargo" \
             -w /workspace \
             archlinux:latest \
             bash -euo pipefail -c '
@@ -103,7 +112,7 @@ jobs:
 
               echo "=== Staging stripped FurrytiesOS binaries into archiso-profile ==="
               STAGE_DIR="archiso-profile/airootfs/usr/local/bin"
-              mkdir -p "${STAGE_DIR}"
+              mkdir -p "${STAGE_DIR}" out
               for bin in target/release/furryties*; do
                 if [[ -f "$bin" && -x "$bin" && "$bin" != *.d && "$bin" != *.rlib && "$bin" != *.so ]]; then
                   name="$(basename "$bin")"
@@ -114,8 +123,13 @@ jobs:
               chmod 755 "${STAGE_DIR}/furryties-session"
               ls -lh "${STAGE_DIR}"
 
-              echo "=== Reclaiming Rust target/ and pacman cache disk space before mkarchiso ==="
-              rm -rf target /root/.cargo /root/.rustup /var/cache/pacman/pkg/*
+              # Preserve stripped furryties-compositor release binary for direct GitHub Release upload
+              if [[ -f "${STAGE_DIR}/furryties-compositor" ]]; then
+                cp "${STAGE_DIR}/furryties-compositor" out/furryties-compositor
+              fi
+
+              echo "=== Reclaiming pacman cache disk space before mkarchiso ==="
+              rm -rf /var/cache/pacman/pkg/*
               df -h
 
               echo "=== Validating archiso-profile bootloaders and package list ==="
@@ -128,7 +142,7 @@ jobs:
               sed -i "/^systemd-boot$/d" archiso-profile/packages.x86_64
 
               echo "=== Building FurrytiesOS ISO with mkarchiso ==="
-              rm -rf /tmp/furryties-work out
+              rm -rf /tmp/furryties-work
               mkdir -p out
               mkarchiso -v -w /tmp/furryties-work -o out/ archiso-profile/
 
@@ -139,13 +153,16 @@ jobs:
                 for iso in *.iso; do
                   sha256sum "$iso" > "${iso}.sha256"
                 done
+                if [[ -f furryties-compositor ]]; then
+                  sha256sum furryties-compositor > furryties-compositor.sha256
+                fi
               )
               ls -lh out/
 
               echo "=== Cleaning temporary build directories & restoring ownership ==="
               rm -rf /tmp/furryties-work /var/cache/pacman/pkg/*
               find "${STAGE_DIR}" -maxdepth 1 -type f -name "furryties*" ! -name "furryties-session" -delete
-              chown -R "${HOST_UID}:${HOST_GID}" out
+              chown -R "${HOST_UID}:${HOST_GID}" out target /root/.cargo
             '
 
       - name: Verify Generated ISO Artifacts & Enforce 2 GiB Release Limit
@@ -190,6 +207,13 @@ jobs:
               ln "$ISO_FILE" "release-assets/${ISO_NAME}" 2>/dev/null || cp "$ISO_FILE" "release-assets/${ISO_NAME}"
             fi
           done
+
+          if [[ -f out/furryties-compositor ]]; then
+            ln out/furryties-compositor release-assets/furryties-compositor 2>/dev/null || cp out/furryties-compositor release-assets/furryties-compositor
+          fi
+          if [[ -f out/furryties-compositor.sha256 ]]; then
+            cp out/furryties-compositor.sha256 release-assets/furryties-compositor.sha256
+          fi
 
           echo "ISO_SPLIT=${ISO_SPLIT}" >> "$GITHUB_ENV"
           echo "=== Staged GitHub Release Assets ==="

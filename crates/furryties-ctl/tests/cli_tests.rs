@@ -212,6 +212,22 @@ async fn live_ipc_roundtrip_status_theme_info_and_doctor() {
     let out_info = execute(cli_info).await.unwrap();
     assert!(out_info.contains("FurrytiesOS"));
 
+    let cli_watch = Cli::try_parse_from([
+        "furryties-ctl",
+        "--socket",
+        sock.to_str().unwrap(),
+        "--no-color",
+        "status",
+        "--watch",
+        "--interval-ms",
+        "100",
+        "--count",
+        "2",
+    ])
+    .unwrap();
+    let out_watch = execute(cli_watch).await.unwrap();
+    assert_eq!(out_watch.matches("FurrytiesOS System Status").count(), 2);
+
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

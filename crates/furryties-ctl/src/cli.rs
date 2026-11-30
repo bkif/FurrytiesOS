@@ -56,6 +56,15 @@ pub enum Command {
         /// Include extended thermal, disk, and battery queries.
         #[arg(long)]
         detailed: bool,
+        /// Stream live status snapshots repeatedly until interrupted (or `--count` reached).
+        #[arg(long)]
+        watch: bool,
+        /// Polling interval in milliseconds when `--watch` is enabled.
+        #[arg(long, default_value_t = 1000)]
+        interval_ms: u64,
+        /// Optional maximum number of frames in `--watch` mode (unlimited when omitted).
+        #[arg(long)]
+        count: Option<usize>,
     },
     /// Extract or apply a Matugen HCT Material You theme from wallpaper image/video or hex seed.
     Theme {
