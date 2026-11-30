@@ -204,8 +204,8 @@ pub fn run_wizard(dry_run: bool) -> Result<()> {
     let backend = CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let res = loop {
-        terminal.draw(|f| {
+    let res: Result<()> = loop {
+        if let Err(err) = terminal.draw(|f| {
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
                 .margin(1)
@@ -345,13 +345,19 @@ pub fn run_wizard(dry_run: bool) -> Result<()> {
             let footer = Paragraph::new(" [Enter] Next  |  [Backspace] Back  |  [q] Quit ")
                 .block(Block::default().borders(Borders::ALL));
             f.render_widget(footer, chunks[2]);
-        })?;
+        }) {
+            break Err(err.into());
+        }
 
-        if let Event::Key(key) = event::read()? {
-            state.handle_key(key.code);
-            if state.cancelled || state.finished {
-                break Ok(());
+        match event::read() {
+            Ok(Event::Key(key)) => {
+                state.handle_key(key.code);
+                if state.cancelled || state.finished {
+                    break Ok(());
+                }
             }
+            Ok(_) => {}
+            Err(err) => break Err(err.into()),
         }
     };
 
