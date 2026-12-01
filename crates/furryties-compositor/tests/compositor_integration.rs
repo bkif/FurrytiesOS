@@ -382,4 +382,102 @@ fn drm_scanout_pixel_conversion_and_vt_guard_integration() {
     assert!(fb[0] > 0 || fb[1] > 0 || fb[2] > 0);
 }
 
+#[test]
+fn evdev_keybinds_overlay_compositing_and_cursor_clamping_integration() {
+    use furryties_compositor::drm_blitter::{
+        clamp_cursor_pos, composite_desktop_overlay, DumbBufferSwapchain, ShmPixelBuffer,
+    };
+    use furryties_compositor::input::evdev::{
+        decode_linux_input_event, EvdevInputEvent, EvdevKeyboardState, EV_KEY, KEY_E, KEY_ENTER,
+        KEY_ESC, KEY_LEFTMETA, KEY_M, KEY_SPACE, KEY_TAB,
+    };
+    use furryties_compositor::wayland::layer_shell::{LayerPlane, LayerSurface};
 
+    let mut state = FurrytiesCompositorState::new(
+        BackendKind::Drm,
+        OutputInfo {
+            name: "Virtual-1".into(),
+            width: 800,
+            height: 600,
+            refresh_mhz: 60_000,
+            scale: 1.0,
+        },
+    );
+    let mut kb = EvdevKeyboardState::new();
+
+    // Super+Return spawns furryties-term and maps a tracked compositor window
+    assert_eq!(
+        decode_linux_input_event(EV_KEY, KEY_LEFTMETA, 1, None, None),
+        Some(EvdevInputEvent::Key {
+            code: KEY_LEFTMETA,
+            value: 1
+        })
+    );
+    kb.process_key(KEY_LEFTMETA, 1, &mut state.xkb_translator);
+    let enter_outcome = kb
+        .process_key(KEY_ENTER, 1, &mut state.xkb_translator)
+        .expect("Super+Return must match");
+    let spawned = state.handle_keybind_outcome(enter_outcome);
+    assert_eq!(spawned.as_deref(), Some("furryties-term"));
+    assert_eq!(state.windows.len(), 1);
+    assert_eq!(state.windows[0].app_id, "furryties-term");
+
+    // Super+E -> furryties-files, Super+M -> furryties-monitor
+    let files_out = kb.process_key(KEY_E, 1, &mut state.xkb_translator).unwrap();
+    assert_eq!(
+        state.handle_keybind_outcome(files_out).as_deref(),
+        Some("furryties-files")
+    );
+    let mon_out = kb.process_key(KEY_M, 1, &mut state.xkb_translator).unwrap();
+    assert_eq!(
+        state.handle_keybind_outcome(mon_out).as_deref(),
+        Some("furryties-monitor")
+    );
+
+    // Super+Space toggles Launcher, Super+Tab toggles Overview, Super+Escape toggles Power Menu
+    let space_out = kb.process_key(KEY_SPACE, 1, &mut state.xkb_translator).unwrap();
+    state.handle_keybind_outcome(space_out);
+    assert!(state.launcher_open);
+
+    let tab_out = kb.process_key(KEY_TAB, 1, &mut state.xkb_translator).unwrap();
+    state.handle_keybind_outcome(tab_out);
+    assert!(state.overview_open);
+
+    let esc_out = kb.process_key(KEY_ESC, 1, &mut state.xkb_translator).unwrap();
+    state.handle_keybind_outcome(esc_out);
+    assert!(state.power_menu_open);
+
+    // Release Super and press bare Escape to dismiss all overlays
+    kb.process_key(KEY_LEFTMETA, 0, &mut state.xkb_translator);
+    let dismiss_out = kb.process_key(KEY_ESC, 1, &mut state.xkb_translator).unwrap();
+    state.handle_keybind_outcome(dismiss_out);
+    assert!(!state.launcher_open && !state.overview_open && !state.power_menu_open);
+
+    // Attach a semi-transparent layer-shell surface and composite onto Xrgb8888Canvas
+    let mut ls = LayerSurface::new(
+        10,
+        "furryties-topbar",
+        LayerPlane::Top,
+        Rect::new(0.0, 0.0, 32.0, 16.0),
+    );
+    ls.buffer = ShmPixelBuffer::new(32, 16, [255u8, 0, 0, 128].repeat(32 * 16));
+    state.layer_surfaces.push(ls);
+
+    // Move pointer out of bounds via absolute normalization and check clamping
+    state.apply_pointer_absolute(Some(1.5), Some(-0.5));
+    assert_eq!(
+        clamp_cursor_pos(state.pointer.position.x, state.pointer.position.y, 800, 600),
+        (799, 0)
+    );
+
+    let snap = state.build_desktop_overlay_snapshot();
+    let mut swap = DumbBufferSwapchain::new(800, 600, 64);
+    {
+        let mut canvas = swap.back_canvas();
+        canvas.clear_rgb(0, 0, 200);
+        composite_desktop_overlay(&mut canvas, &snap);
+        let blended = canvas.get_rgb(8, 8).unwrap();
+        assert!((120..=136).contains(&blended[0]));
+        assert!((92..=108).contains(&blended[2]));
+    }
+}

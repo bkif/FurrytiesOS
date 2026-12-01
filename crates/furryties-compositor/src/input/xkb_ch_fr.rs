@@ -307,17 +307,91 @@ impl XkbTranslator {
                 (2, true) => Some('!'),
                 (3, false) => Some('2'),
                 (3, true) => Some('@'),
+                (4, false) => Some('3'),
+                (4, true) => Some('#'),
+                (5, false) => Some('4'),
+                (5, true) => Some('$'),
+                (6, false) => Some('5'),
+                (6, true) => Some('%'),
+                (7, false) => Some('6'),
+                (7, true) => Some('^'),
+                (8, false) => Some('7'),
+                (8, true) => Some('&'),
+                (9, false) => Some('8'),
+                (9, true) => Some('*'),
+                (10, false) => Some('9'),
+                (10, true) => Some('('),
+                (11, false) => Some('0'),
+                (11, true) => Some(')'),
                 (16, _) => Some(letter('q')),
                 (17, _) => Some(letter('w')),
                 (18, _) => Some(letter('e')),
                 (19, _) => Some(letter('r')),
                 (20, _) => Some(letter('t')),
                 (21, _) => Some(letter('y')), // QWERTY
-                (44, _) => Some(letter('z')), // QWERTY
+                (22, _) => Some(letter('u')),
+                (23, _) => Some(letter('i')),
+                (24, _) => Some(letter('o')),
+                (25, _) => Some(letter('p')),
                 (30, _) => Some(letter('a')),
+                (31, _) => Some(letter('s')),
+                (32, _) => Some(letter('d')),
+                (33, _) => Some(letter('f')),
+                (34, _) => Some(letter('g')),
+                (35, _) => Some(letter('h')),
+                (36, _) => Some(letter('j')),
+                (37, _) => Some(letter('k')),
+                (38, _) => Some(letter('l')),
+                (44, _) => Some(letter('z')), // QWERTY
+                (45, _) => Some(letter('x')),
+                (46, _) => Some(letter('c')),
+                (47, _) => Some(letter('v')),
+                (48, _) => Some(letter('b')),
+                (49, _) => Some(letter('n')),
+                (50, _) => Some(letter('m')),
                 (57, _) => Some(' '),
                 _ => None,
             },
+        }
+    }
+
+    /// Maps a Linux evdev keycode to a canonical XKB keysym name used by [`crate::input::keybinds::match_keybind`].
+    ///
+    /// Digits (`2..=11`) always map to `"1"..="0"` even when `Shift` is held so
+    /// `Super+Shift+1..9` works identically on Swiss-French (`ch-fr`) and US layouts.
+    /// Alphabetic keys honor the active layout (`ch(fr)` QWERTZ swaps `y` and `z`).
+    pub fn keysym_for_evdev(&self, keycode: u32) -> Option<String> {
+        match keycode {
+            1 => return Some("Escape".to_string()),
+            2 => return Some("1".to_string()),
+            3 => return Some("2".to_string()),
+            4 => return Some("3".to_string()),
+            5 => return Some("4".to_string()),
+            6 => return Some("5".to_string()),
+            7 => return Some("6".to_string()),
+            8 => return Some("7".to_string()),
+            9 => return Some("8".to_string()),
+            10 => return Some("9".to_string()),
+            11 => return Some("0".to_string()),
+            14 => return Some("BackSpace".to_string()),
+            15 => return Some("Tab".to_string()),
+            28 => return Some("Return".to_string()),
+            57 => return Some("space".to_string()),
+            96 => return Some("KP_Enter".to_string()),
+            103 => return Some("Up".to_string()),
+            105 => return Some("Left".to_string()),
+            106 => return Some("Right".to_string()),
+            108 => return Some("Down".to_string()),
+            _ => {}
+        }
+
+        // Look up unshifted base character under the active layout so Super+Shift+<letter>
+        // still yields the canonical layout-aware keysym.
+        let ch = self.lookup_char(keycode, false, false)?;
+        if ch == ' ' {
+            Some("space".to_string())
+        } else {
+            Some(ch.to_ascii_lowercase().to_string())
         }
     }
 }

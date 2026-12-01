@@ -11,7 +11,10 @@
 
 use crate::backend::vt::VtGuard;
 use crate::backend::OutputInfo;
-use crate::drm_blitter::{DamageClipRect, DirtyRectCoalescer, Xrgb8888Canvas};
+use crate::drm_blitter::{
+    composite_desktop_overlay, DamageClipRect, DesktopOverlaySnapshot, DirtyRectCoalescer,
+    Xrgb8888Canvas,
+};
 use crate::render::wallpaper_pass::WallpaperRenderPass;
 use furryties_ipc::types::ThemeTokens;
 use furryties_ui::math::Rect;
@@ -1170,8 +1173,23 @@ impl DrmScanoutSession {
         &mut self,
         wallpaper: &WallpaperRenderPass,
         batch: &GpuDrawBatch,
+        theme: &ThemeTokens,
+        damage_rects: &[Rect],
+    ) {
+        self.present_frame_with_overlay(wallpaper, batch, theme, damage_rects, None);
+    }
+
+    /// Renders the latest wallpaper frame, [`GpuDrawBatch`], and optional
+    /// [`DesktopOverlaySnapshot`] (mapped layer-shell surfaces, application windows,
+    /// Liquid Glass TopBar/Dock/Overlays, and software cursor) into the back dumb
+    /// framebuffer and flushes coalesced `damage_rects` via `drmModeSetCrtc`/`drmModeDirtyFB`.
+    pub fn present_frame_with_overlay(
+        &mut self,
+        wallpaper: &WallpaperRenderPass,
+        batch: &GpuDrawBatch,
         _theme: &ThemeTokens,
         damage_rects: &[Rect],
+        overlay: Option<&DesktopOverlaySnapshot>,
     ) {
         #[cfg(target_os = "linux")]
         {
@@ -1199,6 +1217,11 @@ impl DrmScanoutSession {
                     pitch,
                 );
                 composite_batch_onto_xrgb8888(batch, pixels, bw, bh, pitch);
+                if let Some(ov) = overlay {
+                    if let Ok(mut canvas) = Xrgb8888Canvas::new(bw, bh, pitch, pixels) {
+                        composite_desktop_overlay(&mut canvas, ov);
+                    }
+                }
                 (buf.fb_id, bw, bh)
             };
 
@@ -1285,7 +1308,7 @@ impl DrmScanoutSession {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = self.coalesce_damage_clips(damage_rects, true);
-            let _ = (wallpaper, batch, _theme);
+            let _ = (wallpaper, batch, _theme, overlay);
         }
     }
 }

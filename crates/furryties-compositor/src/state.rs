@@ -6,8 +6,13 @@
 
 use crate::backend::output_manager::OutputManager;
 use crate::backend::{BackendKind, OutputInfo};
+use crate::drm_blitter::{
+    hit_test_shell_click, DesktopOverlaySnapshot, OverlayLayerSurface, OverlayWindow,
+    ShellClickAction,
+};
+use crate::input::evdev::BTN_LEFT;
 use crate::input::gestures::GestureRecognizer;
-use crate::input::keybinds::XkbConfig;
+use crate::input::keybinds::{KeybindOutcome, XkbConfig};
 use crate::input::pointer_constraints::PointerState;
 use crate::input::xkb_ch_fr::{KeyboardLayout, XkbTranslator};
 use crate::layout::bsp_tree::{BspTree, SplitAxis};
@@ -110,11 +115,18 @@ pub struct FurrytiesCompositorState {
     pub control_center_open: bool,
     pub ai_drawer_open: bool,
     pub overview_open: bool,
+    pub power_menu_open: bool,
+    pub clipboard_open: bool,
+    pub calendar_open: bool,
     pub overview: OverviewState,
     pub window_rules: WindowRuleEngine,
     pub hotplug: OutputHotplugManager,
     pub capture_region: CaptureRegionSelector,
     pub gap_px: f32,
+    pub cpu_usage_pct: f32,
+    pub mem_usage_pct: f32,
+    pub toast_message: Option<String>,
+    toast_ttl_secs: f32,
     next_window_id: u64,
 }
 
@@ -158,6 +170,12 @@ impl FurrytiesCompositorState {
             scale: output.scale,
         });
 
+        let mut pointer = PointerState::default();
+        pointer.position = furryties_ui::math::Vec2::new(
+            (output.width as f32) * 0.5,
+            (output.height as f32) * 0.5,
+        );
+
         Self {
             backend,
             output,
@@ -165,7 +183,7 @@ impl FurrytiesCompositorState {
             xkb: XkbConfig::default(),
             xkb_translator: XkbTranslator::new(KeyboardLayout::ChFr),
             gestures: GestureRecognizer::new(),
-            pointer: PointerState::default(),
+            pointer,
             active_workspace: 1,
             workspace_layouts,
             bsp_trees,
@@ -190,11 +208,18 @@ impl FurrytiesCompositorState {
             control_center_open: false,
             ai_drawer_open: false,
             overview_open: false,
+            power_menu_open: false,
+            clipboard_open: false,
+            calendar_open: false,
             overview: OverviewState::default(),
             window_rules: WindowRuleEngine::with_defaults(),
             hotplug,
             capture_region: CaptureRegionSelector::default(),
             gap_px: 10.0,
+            cpu_usage_pct: 0.0,
+            mem_usage_pct: 0.0,
+            toast_message: None,
+            toast_ttl_secs: 0.0,
             next_window_id: 1,
         }
     }
@@ -277,6 +302,16 @@ impl FurrytiesCompositorState {
     }
 
     pub fn work_area(&self) -> Rect {
+        if self.layer_surfaces.is_empty() && self.output.height >= 240 {
+            let top_inset = 46.0f32;
+            let bottom_inset = 70.0f32;
+            return Rect::new(
+                0.0,
+                top_inset,
+                self.output.width as f32,
+                (self.output.height as f32 - top_inset - bottom_inset).max(64.0),
+            );
+        }
         compute_work_area(
             self.output.width as f32,
             self.output.height as f32,
@@ -427,6 +462,15 @@ impl FurrytiesCompositorState {
         if self.overview.step(dt) {
             self.damage.mark_full_damage();
             redraw = true;
+        }
+        if self.toast_message.is_some() {
+            self.toast_ttl_secs -= dt;
+            if self.toast_ttl_secs <= 0.0 {
+                self.toast_message = None;
+                self.toast_ttl_secs = 0.0;
+                self.damage.mark_full_damage();
+                redraw = true;
+            }
         }
         let _ = self.animator.step(dt);
         redraw || self.damage.has_damage()
@@ -868,6 +912,301 @@ impl FurrytiesCompositorState {
             })
             .collect()
     }
+
+    /// Displays a transient status pill below the TopBar for ~2.5 seconds.
+    pub fn set_toast(&mut self, msg: impl Into<String>) {
+        self.toast_message = Some(msg.into());
+        self.toast_ttl_secs = 2.5;
+        self.damage.mark_full_damage();
+    }
+
+    /// Closes all active shell overlays (and unlocks a local lockscreen overlay on Escape).
+    pub fn dismiss_all_overlays(&mut self) -> bool {
+        let mut changed = false;
+        if self.locked {
+            let _ = self.unlock_session(std::process::id());
+            changed = true;
+        }
+        for flag in [
+            &mut self.launcher_open,
+            &mut self.control_center_open,
+            &mut self.ai_drawer_open,
+            &mut self.power_menu_open,
+            &mut self.clipboard_open,
+            &mut self.calendar_open,
+        ] {
+            if *flag {
+                *flag = false;
+                changed = true;
+            }
+        }
+        if self.overview_open {
+            self.overview_open = false;
+            self.overview.close();
+            self.animator.overview_zoom.set_target(0.0);
+            changed = true;
+        }
+        if changed {
+            self.damage.mark_full_damage();
+        }
+        changed
+    }
+
+    /// Executes a matched [`KeybindOutcome`] from `/dev/input/event*` keyboard input.
+    /// Returns `Some(binary_name)` when the caller should spawn an external application.
+    pub fn handle_keybind_outcome(&mut self, outcome: KeybindOutcome) -> Option<String> {
+        match outcome {
+            KeybindOutcome::Spawn(bin) => {
+                self.launcher_open = false;
+                self.power_menu_open = false;
+                self.overview_open = false;
+                self.overview.close();
+                let title = pretty_app_title(&bin);
+                self.map_window(bin.clone(), title);
+                self.set_toast(format!("LAUNCHING {}", bin.to_ascii_uppercase()));
+                Some(bin)
+            }
+            KeybindOutcome::Action(action) => {
+                if matches!(
+                    action,
+                    CompositorAction::ToggleLauncher
+                        | CompositorAction::ToggleControlCenter
+                        | CompositorAction::ToggleAiDrawer
+                        | CompositorAction::ToggleOverview
+                ) {
+                    self.power_menu_open = false;
+                    self.clipboard_open = false;
+                    self.calendar_open = false;
+                }
+                self.apply_action(action);
+                None
+            }
+            KeybindOutcome::TogglePowerMenu => {
+                self.power_menu_open = !self.power_menu_open;
+                if self.power_menu_open {
+                    self.launcher_open = false;
+                    self.control_center_open = false;
+                    self.ai_drawer_open = false;
+                    self.clipboard_open = false;
+                    self.calendar_open = false;
+                }
+                self.damage.mark_full_damage();
+                None
+            }
+            KeybindOutcome::ToggleClipboardHistory => {
+                self.clipboard_open = !self.clipboard_open;
+                if self.clipboard_open {
+                    self.calendar_open = false;
+                }
+                self.damage.mark_full_damage();
+                None
+            }
+            KeybindOutcome::ToggleCalendarMedia => {
+                self.calendar_open = !self.calendar_open;
+                if self.calendar_open {
+                    self.clipboard_open = false;
+                }
+                self.damage.mark_full_damage();
+                None
+            }
+            KeybindOutcome::DismissOverlay => {
+                self.dismiss_all_overlays();
+                None
+            }
+        }
+    }
+
+    /// Updates cursor position from an absolute pointer device (e.g., VirtualBox USB tablet)
+    /// using normalized `[0.0, 1.0]` axis coordinates.
+    pub fn apply_pointer_absolute(&mut self, norm_x: Option<f32>, norm_y: Option<f32>) {
+        let max_x = self.output.width.saturating_sub(1) as f32;
+        let max_y = self.output.height.saturating_sub(1) as f32;
+        if let Some(nx) = norm_x {
+            self.pointer.position.x = (nx.clamp(0.0, 1.0) * max_x).clamp(0.0, max_x);
+        }
+        if let Some(ny) = norm_y {
+            self.pointer.position.y = (ny.clamp(0.0, 1.0) * max_y).clamp(0.0, max_y);
+        }
+        self.damage.mark_full_damage();
+    }
+
+    /// Handles a mouse button event at the current cursor position, routing clicks to
+    /// the TopBar, Dock, Overlays, and mapped windows. Returns `Some(binary)` when an
+    /// application should be spawned.
+    pub fn handle_pointer_click(&mut self, button_code: u16, pressed: bool) -> Option<String> {
+        if !pressed || button_code != BTN_LEFT {
+            return None;
+        }
+        let snap = self.build_desktop_overlay_snapshot();
+        let action = hit_test_shell_click(self.pointer.position.x, self.pointer.position.y, &snap)?;
+        match action {
+            ShellClickAction::SwitchWorkspace(ws) => {
+                self.apply_action(CompositorAction::SwitchWorkspace { id: ws });
+                None
+            }
+            ShellClickAction::ToggleLauncher => {
+                self.handle_keybind_outcome(KeybindOutcome::Action(
+                    CompositorAction::ToggleLauncher,
+                ))
+            }
+            ShellClickAction::ToggleControlCenter => {
+                self.handle_keybind_outcome(KeybindOutcome::Action(
+                    CompositorAction::ToggleControlCenter,
+                ))
+            }
+            ShellClickAction::TogglePowerMenu => {
+                self.handle_keybind_outcome(KeybindOutcome::TogglePowerMenu)
+            }
+            ShellClickAction::SpawnApp(bin) => {
+                self.handle_keybind_outcome(KeybindOutcome::Spawn(bin))
+            }
+            ShellClickAction::LockSession => {
+                self.power_menu_open = false;
+                self.apply_action(CompositorAction::LockSession);
+                None
+            }
+            ShellClickAction::DismissOverlays => {
+                self.dismiss_all_overlays();
+                None
+            }
+            ShellClickAction::FocusWindow(id) => {
+                self.apply_action(CompositorAction::FocusWindow { window_id: id });
+                None
+            }
+            ShellClickAction::CloseWindow(id) => {
+                self.close_window(id);
+                None
+            }
+        }
+    }
+
+    /// Builds an immutable [`DesktopOverlaySnapshot`] for compositing layer-shell surfaces,
+    /// application windows, fallback Liquid Glass chrome, overlays, and the software cursor
+    /// onto `Xrgb8888Canvas`.
+    pub fn build_desktop_overlay_snapshot(&self) -> DesktopOverlaySnapshot {
+        let mut occupied_mask: u16 = 0;
+        for win in &self.windows {
+            if (1..=9).contains(&win.workspace_id) {
+                occupied_mask |= 1u16 << win.workspace_id;
+            }
+        }
+
+        let windows: Vec<OverlayWindow> = self
+            .windows
+            .iter()
+            .filter(|w| {
+                w.workspace_id == self.active_workspace
+                    && !self.scratchpads.is_scratchpad_hidden(w.id)
+            })
+            .map(|w| OverlayWindow {
+                id: w.id,
+                app_id: w.app_id.clone(),
+                title: w.title.clone(),
+                rect: w.geometry.current(),
+                focused: self.focused_window == Some(w.id),
+                floating: w.floating,
+                fullscreen: w.fullscreen,
+                opacity: self.animator.window_opacity(w.id),
+                buffer: w.buffer.clone(),
+            })
+            .collect();
+
+        let layer_surfaces: Vec<OverlayLayerSurface> = self
+            .layer_surfaces
+            .iter()
+            .map(|ls| OverlayLayerSurface {
+                id: ls.id,
+                namespace: ls.namespace.clone(),
+                plane: ls.plane,
+                rect: ls.rect,
+                opacity: ls.opacity,
+                buffer: ls.buffer.clone(),
+            })
+            .collect();
+
+        let focused_title = self
+            .focused_window
+            .and_then(|fid| self.windows.iter().find(|w| w.id == fid))
+            .map(|w| w.title.clone())
+            .unwrap_or_default();
+
+        let layout_name = match self
+            .workspace_layouts
+            .get(&self.active_workspace)
+            .copied()
+            .unwrap_or(ExtendedLayout::Bsp)
+        {
+            ExtendedLayout::Bsp => "BSP",
+            ExtendedLayout::MasterStack => "MST",
+            ExtendedLayout::Monocle => "MON",
+            ExtendedLayout::Floating => "FLT",
+        }
+        .to_string();
+
+        let xkb_label = match self.xkb_translator.layout {
+            KeyboardLayout::ChFr => "CH-FR",
+            KeyboardLayout::Us => "US",
+            KeyboardLayout::DeCh => "CH-DE",
+        }
+        .to_string();
+
+        DesktopOverlaySnapshot {
+            output_width: self.output.width,
+            output_height: self.output.height,
+            active_workspace: self.active_workspace,
+            occupied_workspaces_mask: occupied_mask,
+            layout_name,
+            focused_title,
+            clock_hhmm: chrono::Local::now().format("%H:%M").to_string(),
+            cpu_pct: self.cpu_usage_pct,
+            mem_pct: self.mem_usage_pct,
+            xkb_label,
+            glass_tint: self.theme.glass.tint_rgba,
+            glass_rim: self.theme.glass.specular_rim_rgba,
+            accent_rgb: parse_hex_rgb(&self.theme.primary),
+            corner_radius: self.theme.glass.corner_radius,
+            windows,
+            layer_surfaces,
+            launcher_open: self.launcher_open,
+            control_center_open: self.control_center_open,
+            ai_drawer_open: self.ai_drawer_open,
+            overview_open: self.overview_open,
+            power_menu_open: self.power_menu_open,
+            clipboard_open: self.clipboard_open,
+            calendar_open: self.calendar_open,
+            locked: self.locked || self.session_lock.is_locked(),
+            cursor_x: self.pointer.position.x,
+            cursor_y: self.pointer.position.y,
+            cursor_visible: self.pointer.visible,
+            toast_message: self.toast_message.clone(),
+        }
+    }
+}
+
+fn pretty_app_title(bin: &str) -> String {
+    match bin {
+        "furryties-term" => "Furryties Terminal".into(),
+        "furryties-files" => "Furryties Files".into(),
+        "furryties-monitor" => "Furryties Monitor".into(),
+        "furryties-settings" => "Furryties Settings".into(),
+        "furryties-code" => "Furryties Code".into(),
+        "furryties-ai" => "Furryties AI".into(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_hex_rgb(hex: &str) -> [u8; 3] {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        ) {
+            return [r, g, b];
+        }
+    }
+    [208, 188, 255]
 }
 
 /// Helper verifying directional focus transitions stay valid.

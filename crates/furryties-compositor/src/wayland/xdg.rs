@@ -1,5 +1,6 @@
 //! `xdg_shell` toplevel and popup window lifecycle manager.
 
+use crate::drm_blitter::ShmPixelBuffer;
 use crate::layout::tiling::AnimatedGeometry;
 use furryties_ipc::types::WindowInfo;
 use furryties_ui::math::Rect;
@@ -14,6 +15,7 @@ pub struct XdgWindow {
     pub floating: bool,
     pub fullscreen: bool,
     pub geometry: AnimatedGeometry,
+    pub buffer: Option<ShmPixelBuffer>,
 }
 
 impl XdgWindow {
@@ -26,6 +28,7 @@ impl XdgWindow {
             floating: false,
             fullscreen: false,
             geometry: AnimatedGeometry::new(initial),
+            buffer: None,
         }
     }
 

@@ -1,6 +1,7 @@
 //! `furryties-compositor` — FurrytiesOS Wayland compositor with Liquid Glass rendering,
-//! DRM/KMS scanout (`KD_GRAPHICS` VT takeover + `vmwgfx` `drmModeDirtyFB` flushing), and
-//! real-time looping video live wallpaper presentation.
+//! DRM/KMS scanout (`KD_GRAPHICS` VT takeover + `vmwgfx` `drmModeDirtyFB` flushing),
+//! non-blocking `/dev/input/event*` `ch-fr` keybind & pointer handling, and real-time
+//! looping video live wallpaper presentation.
 
 use anyhow::Result;
 use clap::Parser;
@@ -11,15 +12,20 @@ use furryties_compositor::backend::drm::{
 use furryties_compositor::backend::headless::HeadlessBackend;
 use furryties_compositor::backend::winit::WinitBackend;
 use furryties_compositor::backend::BackendKind;
-use furryties_compositor::drm_blitter::{DirtyRectCoalescer, DumbBufferSwapchain};
+use furryties_compositor::drm_blitter::{
+    composite_desktop_overlay, DesktopOverlaySnapshot, DirtyRectCoalescer, DumbBufferSwapchain,
+    Xrgb8888Canvas,
+};
+use furryties_compositor::input::evdev::{EvdevInputEvent, EvdevKeyboardState, EvdevPoller};
 use furryties_compositor::ipc_bridge;
 use furryties_compositor::render::wallpaper_pass::WallpaperRenderPass;
 use furryties_compositor::state::FurrytiesCompositorState;
 use furryties_ipc::types::ThemeTokens;
 use furryties_ui::math::Rect;
 use furryties_ui::renderer::batch::GpuDrawBatch;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
@@ -111,18 +117,30 @@ async fn main() -> Result<()> {
         );
     }
 
+    let mut evdev_poller = EvdevPoller::open_all();
+    info!(
+        evdev_devices = evdev_poller.device_count(),
+        keymap = "ch(fr)",
+        "initialized non-blocking /dev/input/event* poller"
+    );
+
     let drm_session = Arc::new(Mutex::new(drm_session));
     let software_fb = Arc::new(Mutex::new((
         DumbBufferSwapchain::new(init_w, init_h, 64),
         DirtyRectCoalescer::new(init_w, init_h, 32),
     )));
 
-    // Present Frame 0 immediately (poster frame / procedural backdrop) so graphical scanout
-    // replaces tty1 console output without waiting for the first decoded video frame.
+    // Present Frame 0 immediately (poster frame + Liquid Glass TopBar/Dock/cursor) so
+    // graphical scanout replaces tty1 console output without waiting for decoded video.
     {
         let mut st = state.write().await;
+        let mut cpu_prev = None;
+        let (cpu_pct, mem_pct) = sample_linux_cpu_mem(&mut cpu_prev);
+        st.cpu_usage_pct = cpu_pct;
+        st.mem_usage_pct = mem_pct;
         st.damage.mark_full_damage();
         let (batch, _stats) = st.build_frame_batch();
+        let overlay = st.build_desktop_overlay_snapshot();
         let damage_rects = st.damage.commit_frame(0);
         present_compositor_frame(
             &drm_session,
@@ -131,13 +149,14 @@ async fn main() -> Result<()> {
             &batch,
             &st.theme,
             &damage_rects,
+            Some(&overlay),
         );
     }
 
-    // Continuous frame & live video wallpaper scheduler:
+    // Continuous frame, live video wallpaper, and non-blocking evdev input scheduler:
+    // - Polls `/dev/input/event*` at 125 Hz (8 ms) without ever blocking frame presentation
     // - Wakes immediately on every decoded RGBA video frame (`video_redraw.notified()`)
-    // - Ticks at 24 Hz (41 ms) in VM/software mode or 60 Hz (16 ms) on hardware GPUs so
-    //   animations and looping video wallpaper present continuously even with zero input.
+    // - Ticks at 24 Hz (41 ms) in VM/software mode or 60 Hz (16 ms) on hardware GPUs
     let anim_state = Arc::clone(&state);
     let anim_drm = Arc::clone(&drm_session);
     let anim_sw = Arc::clone(&software_fb);
@@ -153,13 +172,92 @@ async fn main() -> Result<()> {
     let render_task = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(tick_ms));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut input_tick = tokio::time::interval(Duration::from_millis(8));
+        input_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut kb_state = EvdevKeyboardState::new();
+        let mut cpu_prev: Option<(u64, u64)> = None;
+        let mut last_telemetry = Instant::now();
+
         loop {
             tokio::select! {
+                _ = input_tick.tick() => {
+                    let events = evdev_poller.poll_events();
+                    if !events.is_empty() {
+                        let mut st = anim_state.write().await;
+                        let bounds = Rect::new(
+                            0.0,
+                            0.0,
+                            st.output.width as f32,
+                            st.output.height as f32,
+                        );
+                        let mut needs_present = false;
+                        for ev in events {
+                            match ev {
+                                EvdevInputEvent::Key { code, value } => {
+                                    let outcome = kb_state.process_key(
+                                        code,
+                                        value,
+                                        &mut st.xkb_translator,
+                                    );
+                                    if let Some(out) = outcome {
+                                        if let Some(bin) = st.handle_keybind_outcome(out) {
+                                            spawn_compositor_app(&bin);
+                                        }
+                                        needs_present = true;
+                                    }
+                                }
+                                EvdevInputEvent::RelMotion { dx, dy } => {
+                                    st.pointer.apply_relative_motion(dx, dy, 0.008, bounds);
+                                    st.damage.mark_full_damage();
+                                    needs_present = true;
+                                }
+                                EvdevInputEvent::AbsMotion { norm_x, norm_y } => {
+                                    st.apply_pointer_absolute(norm_x, norm_y);
+                                    needs_present = true;
+                                }
+                                EvdevInputEvent::Button { code, pressed } => {
+                                    if let Some(bin) = st.handle_pointer_click(code, pressed) {
+                                        spawn_compositor_app(&bin);
+                                    }
+                                    st.damage.mark_full_damage();
+                                    needs_present = true;
+                                }
+                                EvdevInputEvent::Scroll { .. } => {}
+                            }
+                        }
+
+                        if needs_present {
+                            let (batch, _stats) = st.build_frame_batch();
+                            let overlay = st.build_desktop_overlay_snapshot();
+                            let damage_rects = st.damage.commit_frame(1);
+                            present_compositor_frame(
+                                &anim_drm,
+                                &anim_sw,
+                                &st.wallpaper_pass,
+                                &batch,
+                                &st.theme,
+                                &damage_rects,
+                                Some(&overlay),
+                            );
+                        }
+                    }
+                }
                 _ = tick.tick() => {
                     let mut st = anim_state.write().await;
-                    let needs_present = st.step_animations(tick_dt);
+                    let mut needs_present = st.step_animations(tick_dt);
+                    if last_telemetry.elapsed() >= Duration::from_secs(1) {
+                        let (cpu_pct, mem_pct) = sample_linux_cpu_mem(&mut cpu_prev);
+                        st.cpu_usage_pct = cpu_pct;
+                        st.mem_usage_pct = mem_pct;
+                        last_telemetry = Instant::now();
+                        st.damage.mark_full_damage();
+                        needs_present = true;
+                    }
                     if needs_present {
                         let (batch, _stats) = st.build_frame_batch();
+                        let overlay = st.build_desktop_overlay_snapshot();
                         let damage_rects = st.damage.commit_frame(1);
                         present_compositor_frame(
                             &anim_drm,
@@ -168,6 +266,7 @@ async fn main() -> Result<()> {
                             &batch,
                             &st.theme,
                             &damage_rects,
+                            Some(&overlay),
                         );
                     }
                 }
@@ -176,6 +275,7 @@ async fn main() -> Result<()> {
                     if st.wallpaper_pass.poll_video_frame() {
                         st.damage.mark_full_damage();
                         let (batch, _stats) = st.build_frame_batch();
+                        let overlay = st.build_desktop_overlay_snapshot();
                         let damage_rects = st.damage.commit_frame(1);
                         present_compositor_frame(
                             &anim_drm,
@@ -184,6 +284,7 @@ async fn main() -> Result<()> {
                             &batch,
                             &st.theme,
                             &damage_rects,
+                            Some(&overlay),
                         );
                     }
                 }
@@ -204,6 +305,92 @@ async fn main() -> Result<()> {
     }
 
     ipc_res
+}
+
+/// Spawns a desktop application detached from the compositor event loop with
+/// `WAYLAND_DISPLAY` and `DISPLAY` environment variables populated.
+fn spawn_compositor_app(binary: &str) {
+    let wayland_display =
+        std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".to_string());
+    let x11_display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.env("WAYLAND_DISPLAY", &wayland_display)
+        .env("DISPLAY", &x11_display)
+        .env("XDG_SESSION_TYPE", "wayland")
+        .env("XDG_CURRENT_DESKTOP", "FurrytiesOS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    match cmd.spawn() {
+        Ok(child) => {
+            info!(
+                binary,
+                pid = child.id(),
+                wayland_display = %wayland_display,
+                display = %x11_display,
+                "spawned application from compositor shortcut"
+            );
+        }
+        Err(err) => {
+            warn!(binary, error = %err, "failed to spawn compositor application");
+        }
+    }
+}
+
+/// Lightweight non-blocking `/proc/stat` and `/proc/meminfo` sampler for TopBar telemetry.
+fn sample_linux_cpu_mem(prev_cpu: &mut Option<(u64, u64)>) -> (f32, f32) {
+    let mut cpu_pct = 0.0f32;
+    if let Ok(stat) = std::fs::read_to_string("/proc/stat") {
+        if let Some(first) = stat.lines().next() {
+            let nums: Vec<u64> = first
+                .split_whitespace()
+                .skip(1)
+                .filter_map(|t| t.parse::<u64>().ok())
+                .collect();
+            if nums.len() >= 4 {
+                let idle = nums[3].saturating_add(nums.get(4).copied().unwrap_or(0));
+                let total: u64 = nums.iter().copied().sum();
+                if let Some((prev_total, prev_idle)) = *prev_cpu {
+                    let dt = total.saturating_sub(prev_total);
+                    let di = idle.saturating_sub(prev_idle);
+                    if dt > 0 {
+                        cpu_pct = ((dt.saturating_sub(di)) as f32 / dt as f32 * 100.0)
+                            .clamp(0.0, 100.0);
+                    }
+                }
+                *prev_cpu = Some((total, idle));
+            }
+        }
+    }
+
+    let mut mem_total = 0u64;
+    let mut mem_avail = 0u64;
+    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+        for line in meminfo.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                mem_total = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0);
+            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                mem_avail = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0);
+            }
+        }
+    }
+    let mem_pct = if mem_total > 0 {
+        (mem_total.saturating_sub(mem_avail) as f32 / mem_total as f32 * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+
+    (cpu_pct, mem_pct)
 }
 
 async fn run_until_shutdown(state: Arc<RwLock<FurrytiesCompositorState>>) -> Result<()> {
@@ -246,10 +433,11 @@ fn present_compositor_frame(
     batch: &GpuDrawBatch,
     theme: &ThemeTokens,
     damage_rects: &[Rect],
+    overlay: Option<&DesktopOverlaySnapshot>,
 ) {
     if let Ok(mut guard) = drm_session.lock() {
         if let Some(sess) = guard.as_mut() {
-            sess.present_frame_with_damage(wallpaper, batch, theme, damage_rects);
+            sess.present_frame_with_overlay(wallpaper, batch, theme, damage_rects, overlay);
             return;
         }
     }
@@ -286,6 +474,11 @@ fn present_compositor_frame(
                 pitch,
             );
             composite_batch_onto_xrgb8888(batch, pixels, w, h, pitch);
+            if let Some(ov) = overlay {
+                if let Ok(mut ov_canvas) = Xrgb8888Canvas::new(w, h, pitch, pixels) {
+                    composite_desktop_overlay(&mut ov_canvas, ov);
+                }
+            }
         }
         let _frame = swapchain.swap();
     }
