@@ -97,32 +97,127 @@ pub enum IpcError {
 /// Result alias for `furryties-ipc`.
 pub type Result<T> = std::result::Result<T, IpcError>;
 
+/// Alternate system runtime directory socket path created by systemd `RuntimeDirectory=furryties`.
+pub const SYSTEM_DAEMON_RUNTIME_SOCKET: &str = "/run/furryties/furrytiesd.sock";
+
+/// Alternate system runtime directory compositor socket path.
+pub const SYSTEM_COMPOSITOR_RUNTIME_SOCKET: &str = "/run/furryties/furryties.sock";
+
+fn push_unique_path(list: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !candidate.as_os_str().is_empty() && !list.iter().any(|p| p == &candidate) {
+        list.push(candidate);
+    }
+}
+
+fn scan_run_user_sockets(socket_filename: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/run/user") {
+        let mut uid_dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        uid_dirs.sort();
+        for dir in uid_dirs {
+            let sock = dir.join(socket_filename);
+            if sock.exists() {
+                found.push(sock);
+            }
+        }
+    }
+    found
+}
+
+/// Returns ordered candidate Unix socket paths for `furrytiesd`, covering root/tty2
+/// invocations where `XDG_RUNTIME_DIR` is unset or points to `/run/user/0`.
+pub fn daemon_socket_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(path) = std::env::var("FURRYTIES_DAEMON_SOCK") {
+        if !path.is_empty() {
+            push_unique_path(&mut out, PathBuf::from(path));
+        }
+    }
+    push_unique_path(&mut out, PathBuf::from(DEFAULT_DAEMON_SOCKET));
+    push_unique_path(&mut out, PathBuf::from(SYSTEM_DAEMON_RUNTIME_SOCKET));
+    if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+        if !runtime_dir.is_empty() {
+            push_unique_path(&mut out, PathBuf::from(runtime_dir).join(USER_DAEMON_SOCKET_NAME));
+        }
+    }
+    push_unique_path(
+        &mut out,
+        PathBuf::from("/run/user/1000").join(USER_DAEMON_SOCKET_NAME),
+    );
+    for sock in scan_run_user_sockets(USER_DAEMON_SOCKET_NAME) {
+        push_unique_path(&mut out, sock);
+    }
+    push_unique_path(&mut out, PathBuf::from("/tmp").join(USER_DAEMON_SOCKET_NAME));
+    out
+}
+
+/// Returns ordered candidate Unix socket paths for `furryties-compositor`, covering
+/// cross-TTY and `root` / `sudo` invocations (`tty2`, systemd services, etc.).
+pub fn compositor_socket_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(path) = std::env::var("FURRYTIES_COMPOSITOR_SOCK") {
+        if !path.is_empty() {
+            push_unique_path(&mut out, PathBuf::from(path));
+        }
+    }
+    if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+        if !runtime_dir.is_empty() {
+            push_unique_path(&mut out, PathBuf::from(runtime_dir).join(COMPOSITOR_SOCKET_NAME));
+        }
+    }
+    push_unique_path(
+        &mut out,
+        PathBuf::from("/run/user/1000").join(COMPOSITOR_SOCKET_NAME),
+    );
+    for sock in scan_run_user_sockets(COMPOSITOR_SOCKET_NAME) {
+        push_unique_path(&mut out, sock);
+    }
+    push_unique_path(&mut out, PathBuf::from(SYSTEM_COMPOSITOR_RUNTIME_SOCKET));
+    push_unique_path(&mut out, PathBuf::from("/tmp").join(COMPOSITOR_SOCKET_NAME));
+    out
+}
+
 /// Resolves the daemon socket path, checking `FURRYTIES_DAEMON_SOCK`, `/run/furrytiesd.sock`,
-/// and falling back to `$XDG_RUNTIME_DIR/furrytiesd.sock` or `/tmp/furrytiesd.sock`.
+/// `/run/furryties/furrytiesd.sock`, `$XDG_RUNTIME_DIR/furrytiesd.sock`, `/run/user/1000/furrytiesd.sock`,
+/// any active `/run/user/*/furrytiesd.sock`, and falling back to `/tmp/furrytiesd.sock`.
 pub fn resolve_daemon_socket_path() -> PathBuf {
     if let Ok(path) = std::env::var("FURRYTIES_DAEMON_SOCK") {
         if !path.is_empty() {
             return PathBuf::from(path);
         }
     }
-    let system_path = PathBuf::from(DEFAULT_DAEMON_SOCKET);
-    if system_path.exists() {
-        return system_path;
+    for candidate in daemon_socket_candidates() {
+        if candidate.exists() {
+            return candidate;
+        }
     }
     if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
         if !runtime_dir.is_empty() {
             return PathBuf::from(runtime_dir).join(USER_DAEMON_SOCKET_NAME);
         }
     }
+    if PathBuf::from("/run/furryties").is_dir() {
+        return PathBuf::from(SYSTEM_DAEMON_RUNTIME_SOCKET);
+    }
     PathBuf::from("/tmp").join(USER_DAEMON_SOCKET_NAME)
 }
 
-/// Resolves the compositor socket path, checking `FURRYTIES_COMPOSITOR_SOCK` and
-/// `$XDG_RUNTIME_DIR/furryties.sock`.
+/// Resolves the compositor socket path, checking `FURRYTIES_COMPOSITOR_SOCK`,
+/// `$XDG_RUNTIME_DIR/furryties.sock`, `/run/user/1000/furryties.sock`, active `/run/user/*/furryties.sock`,
+/// `/run/furryties/furryties.sock`, and falling back to `/tmp/furryties.sock`.
 pub fn resolve_compositor_socket_path() -> PathBuf {
     if let Ok(path) = std::env::var("FURRYTIES_COMPOSITOR_SOCK") {
         if !path.is_empty() {
             return PathBuf::from(path);
+        }
+    }
+    for candidate in compositor_socket_candidates() {
+        if candidate.exists() {
+            return candidate;
         }
     }
     if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
@@ -131,4 +226,21 @@ pub fn resolve_compositor_socket_path() -> PathBuf {
         }
     }
     PathBuf::from("/tmp").join(COMPOSITOR_SOCKET_NAME)
+}
+
+#[cfg(test)]
+mod socket_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn daemon_and_compositor_candidates_cover_root_and_user_runtime_dirs() {
+        let daemon_paths = daemon_socket_candidates();
+        assert!(daemon_paths.contains(&PathBuf::from(DEFAULT_DAEMON_SOCKET)));
+        assert!(daemon_paths.contains(&PathBuf::from(SYSTEM_DAEMON_RUNTIME_SOCKET)));
+        assert!(daemon_paths.contains(&PathBuf::from("/run/user/1000/furrytiesd.sock")));
+
+        let comp_paths = compositor_socket_candidates();
+        assert!(comp_paths.contains(&PathBuf::from("/run/user/1000/furryties.sock")));
+        assert!(comp_paths.contains(&PathBuf::from(SYSTEM_COMPOSITOR_RUNTIME_SOCKET)));
+    }
 }

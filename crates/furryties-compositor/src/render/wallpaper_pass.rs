@@ -229,10 +229,10 @@ impl WallpaperTextureData {
         // If default video poster decoding failed (e.g. missing ffmpeg/poster), try static image
         // fallbacks before dropping to the procedural gradient.
         let static_candidates = [
-            PathBuf::from(furryties_theme::DEFAULT_STATIC_WALLPAPER_PATH),
-            PathBuf::from("assets/wallpapers/default-poster.png"),
             PathBuf::from(furryties_theme::LULU_PASTEL_POSTER_PATH),
             PathBuf::from("assets/wallpapers/furryties-03-poster.png"),
+            PathBuf::from(furryties_theme::DEFAULT_STATIC_WALLPAPER_PATH),
+            PathBuf::from("assets/wallpapers/default-poster.png"),
             PathBuf::from("assets/wallpapers/default.jpg"),
         ];
         for candidate in &static_candidates {

@@ -486,6 +486,7 @@ impl FurrytiesCompositorState {
         self.theme = theme;
         self.sync_wallpaper_occlusion();
         self.damage.mark_full_damage();
+        self.wallpaper_pass.video_engine.redraw_notifier().notify_one();
     }
 
     pub fn set_wallpaper(&mut self, path: &std::path::Path) -> bool {
@@ -497,6 +498,7 @@ impl FurrytiesCompositorState {
             .or_else(|| self.wallpaper_pass.texture.source_path.clone());
         self.sync_wallpaper_occlusion();
         self.damage.mark_full_damage();
+        self.wallpaper_pass.video_engine.redraw_notifier().notify_one();
         loaded
     }
 

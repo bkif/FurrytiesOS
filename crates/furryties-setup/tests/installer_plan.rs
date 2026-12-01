@@ -160,4 +160,47 @@ fn execute_installation_plan_runs_all_phases_for_systemd_boot_and_grub2() {
     let grub_exec = DryRunInstallExecutor::default();
     let grub_logs = execute_installation_plan(&grub_plan, &grub_exec).expect("dry-run grub2");
     assert!(grub_logs.iter().any(|l| l.phase == InstallPhase::Bootloader && l.description.contains("/mnt/etc/default/grub")));
+
+    // 3. Verify [multilib], FurrytiesOS provisioning into /mnt, and clean unmount steps
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::Pacstrap && l.description.contains("[multilib]")));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::SystemConfig && l.description.contains("/mnt/etc/pacman.conf")));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::ProvisionFurryties && l.description.contains("/usr/local/bin/furryties*")));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::ProvisionFurryties && l.description.contains("/usr/share/backgrounds/furryties")));
+    assert!(recorded_files.iter().any(|f| f == "/mnt/etc/systemd/system/furrytiesd.service"));
+    assert!(recorded_files.iter().any(|f| f == "/mnt/etc/skel/.config/furryties/theme.toml"));
+    assert!(recorded_files.iter().any(|f| f == "/mnt/etc/skel/.bash_profile"));
+    assert!(recorded_files.iter().any(|f| f == "/mnt/etc/systemd/system/getty@tty1.service.d/autologin.conf"));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::ChrootFinalize && l.description.contains("umount -R /mnt")));
+}
+
+#[test]
+fn vm_host_defaults_omit_nvidia_and_wizard_supports_boot_live_desktop() {
+    use furryties_setup::install::is_virtual_machine_hint;
+
+    assert!(is_virtual_machine_hint("VirtualBox", "innotek GmbH"));
+    assert!(is_virtual_machine_hint("Standard PC (Q35 + ICH9, 2009)", "QEMU"));
+    assert!(!is_virtual_machine_hint("ROG STRIX X670E", "ASUSTeK COMPUTER INC."));
+
+    let json = r#"{"blockdevices":[{"name":"sda","size":"40G","model":"VBOX HARDDISK","type":"disk","tran":"sata","rota":false,"rm":false}]}"#;
+    let disks = parse_lsblk_json(json);
+    let vm_cfg = InstallConfig::for_host_environment(&disks, true);
+    assert_eq!(vm_cfg.target_disk, "/dev/sda");
+    assert_eq!(vm_cfg.gpu_stack, GpuStack::VmVirtio);
+    assert!(!vm_cfg.install_nvidia);
+
+    let vm_plan = build_full_installation_plan(&vm_cfg);
+    assert!(vm_plan.packages.contains(&"mesa".to_string()));
+    assert!(vm_plan.packages.contains(&"vulkan-icd-loader".to_string()));
+    assert!(vm_plan.packages.contains(&"ffmpeg".to_string()));
+    assert!(vm_plan.packages.contains(&"pipewire".to_string()));
+    assert!(!vm_plan.packages.contains(&"nvidia-open-dkms".to_string()));
+    assert!(!vm_plan.packages.contains(&"nvidia-dkms".to_string()));
+    assert!(!vm_plan.packages.contains(&"nvidia-utils".to_string()));
+    assert!(!vm_plan.packages.contains(&"lib32-nvidia-utils".to_string()));
+
+    let mut wiz = WizardState::new(disks, false);
+    assert!(!wiz.dry_run);
+    wiz.handle_key(KeyCode::Char('l'));
+    assert!(wiz.boot_live_desktop);
+    assert!(!wiz.finished);
 }

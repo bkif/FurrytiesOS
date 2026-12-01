@@ -7,9 +7,13 @@ use furryties_setup::install::{
     build_full_installation_plan, execute_installation_plan, DryRunInstallExecutor, InstallConfig,
     SystemInstallExecutor,
 };
-use furryties_setup::tui;
+use furryties_setup::tui::{self, WizardOutcome};
 use furryties_setup::validate::validate_install_config;
 use std::path::PathBuf;
+
+/// Exit status returned to `.bash_profile` when the user chooses
+/// `[Boot Live Desktop Without Installing]` inside the Live ISO setup wizard.
+const EXIT_CODE_BOOT_LIVE_DESKTOP: i32 = 10;
 
 #[derive(Debug, Parser)]
 #[command(name = "furryties-setup", version, about = "FurrytiesOS UEFI/Btrfs/LUKS2 Installer")]
@@ -26,7 +30,7 @@ struct Args {
     #[arg(long)]
     luks2: bool,
 
-    /// Target block device override (e.g. /dev/nvme0n1).
+    /// Target block device override (e.g. /dev/sda or /dev/nvme0n1).
     #[arg(long)]
     disk: Option<String>,
 
@@ -34,29 +38,33 @@ struct Args {
     #[arg(long)]
     validate_only: bool,
 
-    /// Run the TUI wizard in dry-run mode (do not modify disks).
-    #[arg(long, default_value_t = true)]
+    /// Run the installer in non-destructive dry-run simulation mode (do not modify disks).
+    #[arg(long, default_value_t = false)]
     dry_run: bool,
 
-    /// Perform a live installation (disables `--dry-run`).
+    /// Explicitly force live disk installation (overrides `--dry-run`).
     #[arg(long)]
     execute: bool,
 
-    /// Execute the generated installation plan headlessly (honors `--execute` vs dry-run).
+    /// Indicate the wizard was launched automatically from the Live ISO boot sequence.
+    #[arg(long, default_value_t = false)]
+    live_iso: bool,
+
+    /// Execute the generated installation plan headlessly (honors `--dry-run` vs `--execute`).
     #[arg(long)]
     apply_plan: bool,
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let mut cfg = InstallConfig::default();
+    let disks = discover_disks();
+    let mut cfg = InstallConfig::for_detected_host(&disks);
     if let Some(d) = args.disk {
         cfg.target_disk = d;
     }
     cfg.enable_luks2 = args.luks2;
 
     if args.validate_only {
-        let disks = discover_disks();
         let report = validate_install_config(&cfg, &disks);
         println!("{}", serde_json::to_string_pretty(&report)?);
         if !report.is_valid() {
@@ -88,7 +96,6 @@ fn main() -> Result<()> {
     let dry_run = args.dry_run && !args.execute;
 
     if args.apply_plan {
-        let disks = discover_disks();
         let report = validate_install_config(&cfg, &disks);
         if !dry_run && !report.is_valid() {
             anyhow::bail!(
@@ -112,5 +119,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    tui::run_wizard(dry_run)
+    match tui::run_wizard_with_options(dry_run, args.live_iso)? {
+        WizardOutcome::BootLiveDesktop => std::process::exit(EXIT_CODE_BOOT_LIVE_DESKTOP),
+        WizardOutcome::Installed | WizardOutcome::Cancelled => Ok(()),
+    }
 }

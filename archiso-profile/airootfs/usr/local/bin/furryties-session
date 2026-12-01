@@ -11,6 +11,11 @@ export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-ch}"
 export XKB_DEFAULT_VARIANT="${XKB_DEFAULT_VARIANT:-fr}"
 export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-caps:escape}"
 export RUST_LOG="${RUST_LOG:-info}"
+if [[ -f /usr/share/backgrounds/furryties/furryties-03.mp4 ]]; then
+    export FURRYTIES_DEFAULT_WALLPAPER="${FURRYTIES_DEFAULT_WALLPAPER:-/usr/share/backgrounds/furryties/furryties-03.mp4}"
+elif [[ -f /usr/share/backgrounds/furryties/default.mp4 ]]; then
+    export FURRYTIES_DEFAULT_WALLPAPER="${FURRYTIES_DEFAULT_WALLPAPER:-/usr/share/backgrounds/furryties/default.mp4}"
+fi
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 mkdir -p "$XDG_RUNTIME_DIR/furryties"

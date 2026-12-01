@@ -403,6 +403,24 @@ pub async fn handle_request(
         Request::SetWallpaper(path) => {
             let dark_mode = state.inner.read().await.theme.dark_mode;
             state.broadcast(Event::WallpaperChanged(path.clone()));
+            let forward_path = path.clone();
+            tokio::spawn(async move {
+                for sock in furryties_ipc::compositor_socket_candidates() {
+                    if sock.exists() {
+                        if furryties_ipc::client::IpcClient::oneshot(
+                            &sock,
+                            Request::SetWallpaper(forward_path.clone()),
+                            WireFormat::Json,
+                            Duration::from_secs(2),
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            break;
+                        }
+                    }
+                }
+            });
             let theme_path = path.clone();
             if let Ok(Ok(tokens)) = tokio::task::spawn_blocking(move || {
                 furryties_theme::theme_from_wallpaper_with_preset(&theme_path, dark_mode)

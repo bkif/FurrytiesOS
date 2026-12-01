@@ -103,11 +103,19 @@ pub fn theme_from_wallpaper_with_preset(path: &Path, dark_mode: bool) -> Result<
     theme_from_wallpaper(path, dark_mode)
 }
 
-/// Default bundled FurrytiesOS looping video live wallpaper installed on live/installed systems.
-pub const DEFAULT_WALLPAPER_PATH: &str = "/usr/share/backgrounds/furryties/default.mp4";
+/// Default bundled FurrytiesOS looping video live wallpaper ("Furryties Lulu Pastel")
+/// installed on live and installed systems.
+pub const DEFAULT_WALLPAPER_PATH: &str = "/usr/share/backgrounds/furryties/furryties-03.mp4";
 
-/// Default bundled poster frame for `default.mp4`.
+/// Default bundled poster frame for the primary FurrytiesOS live wallpaper (`furryties-03.mp4`).
 pub const DEFAULT_WALLPAPER_POSTER_PATH: &str =
+    "/usr/share/backgrounds/furryties/furryties-03-poster.png";
+
+/// Legacy bundled looping live wallpaper path (`default.mp4`), still shipped as a built-in preset.
+pub const LEGACY_DEFAULT_WALLPAPER_PATH: &str = "/usr/share/backgrounds/furryties/default.mp4";
+
+/// Legacy bundled poster frame for `default.mp4`.
+pub const LEGACY_DEFAULT_WALLPAPER_POSTER_PATH: &str =
     "/usr/share/backgrounds/furryties/default-poster.png";
 
 /// Built-in 24-second looping pastel animated wallpaper ("Furryties Lulu Pastel").
@@ -145,16 +153,6 @@ pub struct BuiltinLiveWallpaper {
 /// Registry of built-in looping video live wallpapers bundled in the ISO and repository assets.
 pub const BUILTIN_LIVE_WALLPAPERS: &[BuiltinLiveWallpaper] = &[
     BuiltinLiveWallpaper {
-        id: "default",
-        display_name: "Furryties Default Live",
-        file_name: "default.mp4",
-        path: DEFAULT_WALLPAPER_PATH,
-        poster_file_name: "default-poster.png",
-        poster_path: DEFAULT_WALLPAPER_POSTER_PATH,
-        seed_hex: None,
-        duration_secs: 0,
-    },
-    BuiltinLiveWallpaper {
         id: "furryties-03",
         display_name: LULU_PASTEL_DISPLAY_NAME,
         file_name: "furryties-03.mp4",
@@ -163,6 +161,16 @@ pub const BUILTIN_LIVE_WALLPAPERS: &[BuiltinLiveWallpaper] = &[
         poster_path: LULU_PASTEL_POSTER_PATH,
         seed_hex: Some(LULU_PASTEL_SEED_HEX),
         duration_secs: 24,
+    },
+    BuiltinLiveWallpaper {
+        id: "default",
+        display_name: "Furryties Default Live",
+        file_name: "default.mp4",
+        path: LEGACY_DEFAULT_WALLPAPER_PATH,
+        poster_file_name: "default-poster.png",
+        poster_path: LEGACY_DEFAULT_WALLPAPER_POSTER_PATH,
+        seed_hex: None,
+        duration_secs: 0,
     },
 ];
 
@@ -437,6 +445,7 @@ pub fn parse_theme_toml_wallpaper(content: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Resolves the active wallpaper path from `~/.config/furryties/theme.toml`, falling back to
+/// `FURRYTIES_DEFAULT_WALLPAPER`, `/usr/share/backgrounds/furryties/furryties-03.mp4`,
 /// `/usr/share/backgrounds/furryties/default.mp4`, `/usr/share/backgrounds/furryties/default.jpg`,
 /// or the first bundled wallpaper in the system wallpaper directory.
 pub fn resolve_default_wallpaper_path() -> Option<std::path::PathBuf> {
@@ -454,14 +463,22 @@ pub fn resolve_default_wallpaper_path() -> Option<std::path::PathBuf> {
         }
     }
 
-    let default_video = Path::new(DEFAULT_WALLPAPER_PATH);
-    if default_video.is_file() {
-        return Some(default_video.to_path_buf());
+    if let Ok(env_wp) = std::env::var("FURRYTIES_DEFAULT_WALLPAPER") {
+        let p = std::path::PathBuf::from(env_wp);
+        if p.is_file() {
+            return Some(p);
+        }
     }
 
-    let default_static = Path::new(DEFAULT_STATIC_WALLPAPER_PATH);
-    if default_static.is_file() {
-        return Some(default_static.to_path_buf());
+    for candidate in [
+        DEFAULT_WALLPAPER_PATH,
+        LEGACY_DEFAULT_WALLPAPER_PATH,
+        DEFAULT_STATIC_WALLPAPER_PATH,
+    ] {
+        let p = Path::new(candidate);
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
     }
 
     discover_wallpapers(Path::new(DEFAULT_WALLPAPER_DIR))
@@ -470,16 +487,16 @@ pub fn resolve_default_wallpaper_path() -> Option<std::path::PathBuf> {
 }
 
 /// Derives the default first-boot Matugen HCT palette from the configured/bundled wallpaper
-/// (automatically extracting a representative frame for video wallpapers), falling back
-/// gracefully to the curated twilight-slate seed if no media exists on disk.
+/// (preferring curated built-in HCT presets such as `#E8A2B8` for `furryties-03.mp4`),
+/// falling back gracefully to the Lulu Pastel seed `#E8A2B8` if no media exists on disk.
 pub fn theme_from_default_wallpaper(dark_mode: bool) -> ThemeTokens {
     if let Some(wp) = resolve_default_wallpaper_path() {
-        if let Ok(tokens) = theme_from_wallpaper(&wp, dark_mode) {
+        if let Ok(tokens) = theme_from_wallpaper_with_preset(&wp, dark_mode) {
             return tokens;
         }
     }
-    theme_from_hex("#4B7399", dark_mode).unwrap_or_else(|_| {
-        ThemeScheme::from_seed(Srgb::new(75, 115, 153), dark_mode).to_ipc_tokens(None)
+    theme_from_hex(LULU_PASTEL_SEED_HEX, dark_mode).unwrap_or_else(|_| {
+        ThemeScheme::from_seed(Srgb::new(0xE8, 0xA2, 0xB8), dark_mode).to_ipc_tokens(None)
     })
 }
 
@@ -541,9 +558,14 @@ video_fps = 24
     #[test]
     fn registers_lulu_pastel_live_wallpaper_with_poster_and_pastel_hct_seed() {
         let lulu_path = Path::new(LULU_PASTEL_WALLPAPER_PATH);
+        assert_eq!(DEFAULT_WALLPAPER_PATH, LULU_PASTEL_WALLPAPER_PATH);
+        assert_eq!(DEFAULT_WALLPAPER_POSTER_PATH, LULU_PASTEL_POSTER_PATH);
         assert!(is_video_wallpaper_ext(lulu_path));
         assert!(is_builtin_live_wallpaper(lulu_path));
         assert!(is_builtin_live_wallpaper(Path::new(DEFAULT_WALLPAPER_PATH)));
+        assert!(is_builtin_live_wallpaper(Path::new(
+            LEGACY_DEFAULT_WALLPAPER_PATH
+        )));
 
         let entry = builtin_live_wallpaper_for_path(lulu_path).expect("lulu pastel registered");
         assert_eq!(entry.display_name, "Furryties Lulu Pastel");

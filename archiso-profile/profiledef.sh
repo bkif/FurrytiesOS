@@ -21,6 +21,7 @@ file_permissions=(
     ["/etc/gshadow"]="0:0:400"
     ["/etc/sudoers.d/furryties"]="0:0:440"
     ["/root"]="0:0:750"
+    ["/etc/skel/.bash_profile"]="0:0:644"
     ["/home/furryties"]="1000:1000:755"
     ["/home/furryties/.bash_profile"]="1000:1000:644"
     ["/home/furryties/.config"]="1000:1000:755"

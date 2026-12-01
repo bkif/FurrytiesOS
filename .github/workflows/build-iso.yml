@@ -106,6 +106,13 @@ jobs:
                     -vf "scale=1920:1080:force_original_aspect_ratio=decrease" "${BG_DIR}/default-poster.png"
                 fi
               fi
+              if [[ -f "${BG_DIR}/furryties-03.mp4" ]]; then
+                ls -lh "${BG_DIR}/furryties-03.mp4"
+                if [[ ! -s "${BG_DIR}/furryties-03-poster.png" ]]; then
+                  ffmpeg -loglevel error -y -i "${BG_DIR}/furryties-03.mp4" -vframes 1 \
+                    -vf "scale=1920:1080:force_original_aspect_ratio=decrease" "${BG_DIR}/furryties-03-poster.png"
+                fi
+              fi
 
               echo "=== Compiling FurrytiesOS workspace (release) ==="
               cargo build --release --workspace

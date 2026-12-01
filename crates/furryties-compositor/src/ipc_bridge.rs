@@ -3,9 +3,10 @@
 //! compositor commands, and Matugen theme broadcasts.
 
 use crate::state::FurrytiesCompositorState;
+use furryties_ipc::peer::AccessPolicy;
 use furryties_ipc::protocol::{Event, Request, Response, WireFormat};
 use furryties_ipc::resolve_compositor_socket_path;
-use furryties_ipc::server::IpcServer;
+use furryties_ipc::server::{IpcServer, ServerConfig};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::RwLock;
@@ -127,7 +128,10 @@ pub async fn dispatch_compositor_request(
 /// Runs the compositor's local Unix socket IPC server.
 pub async fn run_compositor_ipc(state: Arc<RwLock<FurrytiesCompositorState>>) -> anyhow::Result<()> {
     let sock = resolve_compositor_socket_path();
-    let server = Arc::new(IpcServer::new(&sock, WireFormat::Json));
+    let mut cfg = ServerConfig::new(&sock, WireFormat::Json);
+    cfg.access_policy = AccessPolicy::system_daemon();
+    cfg.socket_mode = Some(0o660);
+    let server = Arc::new(IpcServer::with_config(cfg));
     let events_tx = server.event_sender();
     let started_at = Instant::now();
 

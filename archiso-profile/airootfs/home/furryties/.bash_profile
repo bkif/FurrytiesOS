@@ -35,6 +35,34 @@ if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" && "$(tty 2>/dev/null || tr
         export GALLIUM_DRIVER=llvmpipe
     fi
 
+    # On Live ISO boot, launch the FurrytiesOS Configuration & Installation Wizard first on tty1.
+    # Choosing [Boot Live Desktop Without Installing] inside the wizard exits with code 10 and
+    # continues straight into the interactive Liquid Glass desktop session.
+    _is_live_iso=0
+    if [[ -d /run/archiso ]] || grep -qw 'archisolabel=' /proc/cmdline 2>/dev/null; then
+        _is_live_iso=1
+    fi
+
+    if [[ "$_is_live_iso" -eq 1 && "${FURRYTIES_SKIP_SETUP:-0}" != "1" && ! -f /tmp/.furryties-skip-setup ]]; then
+        if command -v furryties-setup >/dev/null 2>&1; then
+            sudo furryties-setup --live-iso
+            _setup_rc=$?
+            if [[ "$_setup_rc" -eq 10 ]]; then
+                touch /tmp/.furryties-skip-setup 2>/dev/null || true
+            elif [[ "$_setup_rc" -eq 0 ]]; then
+                echo ""
+                echo "[furryties] Installation finished. Run 'sudo systemctl reboot' to enter your installed OS,"
+                echo "[furryties] or run 'furryties-session' to launch the Live Desktop."
+                return 0
+            else
+                echo ""
+                echo "[furryties] Setup exited (code ${_setup_rc})."
+                echo "[furryties] Run 'sudo furryties-setup' to retry installation, or 'furryties-session' for the Live Desktop."
+                return 0
+            fi
+        fi
+    fi
+
     if [[ -x /usr/local/bin/furryties-session ]]; then
         exec /usr/local/bin/furryties-session
     fi

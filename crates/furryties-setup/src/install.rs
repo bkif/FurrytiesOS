@@ -6,7 +6,7 @@ use crate::bootloader::{
     generate_systemd_boot_loader_conf, BootSpec, BootloaderKind, CpuMicrocode,
 };
 use crate::btrfs::{generate_fstab, BtrfsLayout};
-use crate::disk::{build_partition_plan_with_options, PartitionOptions, SwapMode};
+use crate::disk::{build_partition_plan_with_options, BlockDevice, PartitionOptions, SwapMode};
 use crate::locale::{
     default_swiss_french_preset, render_locale_conf, render_vconsole_conf, render_xkb_environment,
 };
@@ -72,13 +72,54 @@ impl GpuStack {
             Self::NvidiaDkms => "NVIDIA DKMS Proprietary",
             Self::AmdMesa => "AMD Radeon (Mesa RADV + ROCm ready)",
             Self::IntelMesa => "Intel Arc/Iris (Mesa ANV)",
-            Self::VmVirtio => "QEMU/KVM VirtIO-GPU (Mesa virgl)",
+            Self::VmVirtio => "Virtual Machine / Mesa (VirtualBox / QEMU / VMware)",
         }
     }
 
     pub fn is_nvidia(self) -> bool {
         matches!(self, Self::NvidiaOpen | Self::NvidiaDkms)
     }
+}
+
+/// Pure classifier inspecting DMI product/vendor strings to detect VirtualBox,
+/// QEMU/KVM, VMware, Hyper-V, Xen, or Parallels virtual machines.
+pub fn is_virtual_machine_hint(product_name: &str, sys_vendor: &str) -> bool {
+    let combined = format!(
+        "{} {}",
+        product_name.to_ascii_lowercase(),
+        sys_vendor.to_ascii_lowercase()
+    );
+    [
+        "virtualbox",
+        "innotek",
+        "oracle",
+        "qemu",
+        "kvm",
+        "bochs",
+        "vmware",
+        "parallels",
+        "xen",
+        "hyper-v",
+        "virtual machine",
+        "openstack",
+    ]
+    .iter()
+    .any(|needle| combined.contains(needle))
+}
+
+/// Detects whether the current host is running inside a virtual machine
+/// (VirtualBox, QEMU/KVM, VMware, etc.) using DMI sysfs nodes and `systemd-detect-virt`.
+pub fn detect_virtual_machine() -> bool {
+    let product = std::fs::read_to_string("/sys/class/dmi/id/product_name").unwrap_or_default();
+    let vendor = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor").unwrap_or_default();
+    if is_virtual_machine_hint(&product, &vendor) {
+        return true;
+    }
+    Command::new("systemd-detect-virt")
+        .arg("--quiet")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 /// User-selected installation configuration.
@@ -112,7 +153,7 @@ impl Default for InstallConfig {
     fn default() -> Self {
         let ch_fr = default_swiss_french_preset();
         Self {
-            target_disk: "/dev/vda".into(),
+            target_disk: "/dev/sda".into(),
             hostname: "furryties".into(),
             username: "furryties".into(),
             locale: ch_fr.locale,
@@ -138,6 +179,33 @@ impl Default for InstallConfig {
 }
 
 impl InstallConfig {
+    /// Builds an [`InstallConfig`] tailored to the detected host hardware:
+    /// - Selects the first non-removable disk (falling back to `/dev/sda`).
+    /// - Inside VirtualBox / QEMU / KVM / VMware VMs, automatically defaults to
+    ///   [`GpuStack::VmVirtio`] (Mesa) with `install_nvidia = false` so `pacstrap`
+    ///   never fails trying to build NVIDIA kernel modules inside a VM.
+    pub fn for_host_environment(disks: &[BlockDevice], in_vm: bool) -> Self {
+        let mut cfg = Self::default();
+        if let Some(preferred) = disks
+            .iter()
+            .find(|d| !d.is_removable())
+            .or_else(|| disks.first())
+        {
+            cfg.target_disk = preferred.dev_path();
+            cfg.ssd_optimizations = preferred.is_ssd_like();
+        }
+        if in_vm {
+            cfg.gpu_stack = GpuStack::VmVirtio;
+            cfg.install_nvidia = false;
+        }
+        cfg
+    }
+
+    /// Probes the live host environment (VM detection + discovered disks) to choose safe defaults.
+    pub fn for_detected_host(disks: &[BlockDevice]) -> Self {
+        Self::for_host_environment(disks, detect_virtual_machine())
+    }
+
     pub fn partition_options(&self) -> PartitionOptions {
         PartitionOptions {
             target_disk: self.target_disk.clone(),
@@ -157,7 +225,7 @@ impl InstallConfig {
             root_part_uuid_placeholder: "LABEL=FURRYTIES_ROOT".into(),
             enable_luks2: self.enable_luks2,
             luks_mapper_name: self.luks_mapper_name.clone(),
-            nvidia_modeset: self.install_nvidia || self.gpu_stack.is_nvidia(),
+            nvidia_modeset: self.install_nvidia && self.gpu_stack.is_nvidia(),
             use_zram: self.swap_mode == SwapMode::Zram,
             microcode: self.microcode,
             timeout_secs: 3,
@@ -228,7 +296,7 @@ pub fn resolve_packages(cfg: &InstallConfig) -> Vec<&'static str> {
         pkgs.extend(["grub", "efibootmgr", "grub-btrfs"]);
     }
 
-    if cfg.install_nvidia || cfg.gpu_stack.is_nvidia() {
+    if cfg.install_nvidia && cfg.gpu_stack.is_nvidia() {
         match cfg.gpu_stack {
             GpuStack::NvidiaOpen => pkgs.extend([
                 "nvidia-open-dkms",
@@ -308,6 +376,10 @@ pub fn build_chroot_script(cfg: &InstallConfig) -> String {
          sed -i 's|^HOOKS=.*|{hooks}|' /etc/mkinitcpio.conf\n\
          mkinitcpio -P\n\
          id -u {user} >/dev/null 2>&1 || useradd -m -G wheel,video,audio,seat,docker -s /bin/bash {user}\n\
+         mkdir -p /home/{user}/.config/furryties\n\
+         if [ -d /etc/skel/.config/furryties ]; then cp -a /etc/skel/.config/furryties/. /home/{user}/.config/furryties/; fi\n\
+         if [ -f /etc/skel/.bash_profile ]; then cp -a /etc/skel/.bash_profile /home/{user}/.bash_profile; fi\n\
+         chown -R {user}:{user} /home/{user}\n\
          echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel\n\
          chmod 440 /etc/sudoers.d/10-wheel\n\
          {zram_block}\
@@ -322,6 +394,95 @@ pub fn build_chroot_script(cfg: &InstallConfig) -> String {
         host = cfg.hostname,
         user = cfg.username,
     )
+}
+
+/// Generates a POSIX shell command ensuring `[multilib]` with `Include = /etc/pacman.d/mirrorlist`
+/// is uncommented (or appended if absent) in `pacman_conf_path`.
+pub fn enable_multilib_cmd(pacman_conf_path: &str) -> String {
+    format!(
+        "if [ -f {p} ]; then \
+         sed -i '/^#\\[multilib\\]$/{{N;s|^#\\[multilib\\]\\n#Include = /etc/pacman.d/mirrorlist$|[multilib]\\nInclude = /etc/pacman.d/mirrorlist|}}' {p}; \
+         grep -q '^\\[multilib\\]$' {p} || printf '\\n[multilib]\\nInclude = /etc/pacman.d/mirrorlist\\n' >> {p}; \
+         fi",
+        p = pacman_conf_path
+    )
+}
+
+/// Renders `/etc/systemd/system/getty@tty1.service.d/autologin.conf` for `username`.
+pub fn render_tty1_autologin_conf(username: &str) -> String {
+    format!(
+        "[Service]\nExecStart=\nExecStart=-/sbin/agetty -o '-p -f -- \\\\u' --noclear --autologin {username} %I $TERM\n"
+    )
+}
+
+/// Renders the installed system's `.bash_profile` so booting the installed OS on `tty1`
+/// automatically starts `furryties-session` with VM software-GL detection.
+pub fn render_installed_bash_profile() -> &'static str {
+    "# ~/.bash_profile — FurrytiesOS Installed System Automatic Graphical Session Launcher\n\
+[[ -f ~/.bashrc ]] && . ~/.bashrc\n\
+if [[ -z \"${DISPLAY:-}\" && -z \"${WAYLAND_DISPLAY:-}\" && \"$(tty 2>/dev/null || true)\" == \"/dev/tty1\" ]]; then\n\
+    export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n\
+    mkdir -p \"$XDG_RUNTIME_DIR\"\n\
+    chmod 700 \"$XDG_RUNTIME_DIR\"\n\
+    _use_sw_gl=0\n\
+    if [[ ! -e /dev/dri/renderD128 ]] || grep -qw \"nomodeset\" /proc/cmdline 2>/dev/null; then\n\
+        _use_sw_gl=1\n\
+    elif command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet; then\n\
+        _drm_driver=\"\"\n\
+        for _card in /sys/class/drm/card*/device/uevent; do\n\
+            if [[ -r \"$_card\" ]]; then\n\
+                _drm_driver=\"$(grep -m1 '^DRIVER=' \"$_card\" 2>/dev/null | cut -d= -f2 || true)\"\n\
+                [[ -n \"$_drm_driver\" ]] && break\n\
+            fi\n\
+        done\n\
+        case \"$_drm_driver\" in\n\
+            virtio_gpu|amdgpu|i915|xe|nouveau|nvidia) ;;\n\
+            *) _use_sw_gl=1 ;;\n\
+        esac\n\
+    fi\n\
+    if [[ \"$_use_sw_gl\" -eq 1 ]]; then\n\
+        export LIBGL_ALWAYS_SOFTWARE=1\n\
+        export WLR_RENDERER_ALLOW_SOFTWARE=1\n\
+        export GALLIUM_DRIVER=llvmpipe\n\
+    fi\n\
+    if [[ -x /usr/local/bin/furryties-session ]]; then\n\
+        exec /usr/local/bin/furryties-session\n\
+    fi\n\
+fi\n"
+}
+
+/// Renders the canonical `/etc/skel/.config/furryties/theme.toml` defaulting to `furryties-03.mp4`.
+pub fn render_default_theme_toml() -> &'static str {
+    "# FurrytiesOS Default Theme & Dynamic Matugen Configuration (\"Furryties Lulu Pastel\")\n\
+wallpaper = \"/usr/share/backgrounds/furryties/furryties-03.mp4\"\n\
+seed_hex = \"#E8A2B8\"\n\
+wallpaper_dir = \"/usr/share/backgrounds/furryties\"\n\
+wallpaper_mode = \"video\"\n\
+loop_video = true\n\
+video_fps = 30\n\
+dark_mode = true\n\
+extract_seed_from_wallpaper = true\n\
+fit = \"fill\"\n"
+}
+
+/// Renders the canonical `furrytiesd.service` systemd unit installed under `/mnt/etc/systemd/system/`.
+pub fn render_furrytiesd_service() -> &'static str {
+    "[Unit]\n\
+Description=FurrytiesOS System Daemon (Telemetry, Profiles, Matugen, IPC)\n\
+After=network.target dbus.service\n\
+\n\
+[Service]\n\
+Type=simple\n\
+ExecStart=/usr/local/bin/furrytiesd\n\
+Restart=on-failure\n\
+RestartSec=2\n\
+RuntimeDirectory=furryties\n\
+RuntimeDirectoryMode=0755\n\
+Environment=RUST_LOG=info\n\
+Environment=FURRYTIES_DAEMON_SOCK=/run/furrytiesd.sock\n\
+\n\
+[Install]\n\
+WantedBy=multi-user.target\n"
 }
 
 /// Synthesizes a complete deterministic [`InstallationPlan`] for preview, export, or execution.
@@ -376,6 +537,7 @@ pub enum InstallPhase {
     Pacstrap,
     SystemConfig,
     Bootloader,
+    ProvisionFurryties,
     ChrootFinalize,
 }
 
@@ -486,7 +648,15 @@ pub fn execute_installation_plan(
         });
     }
 
-    // Phase 2: Base + GPU + desktop/gaming/dev-ai pacstrap
+    // Phase 2: Ensure [multilib] is enabled on the live ISO pacman.conf, then run pacstrap
+    let live_multilib_cmd = format!("{} && pacman -Sy --noconfirm", enable_multilib_cmd("/etc/pacman.conf"));
+    executor.run_shell(&live_multilib_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::Pacstrap,
+        description: live_multilib_cmd,
+        dry_run,
+    });
+
     let pacstrap_cmd = format!("pacstrap -K /mnt {}", plan.packages.join(" "));
     executor.run_shell(&pacstrap_cmd)?;
     logs.push(InstallStepLog {
@@ -495,7 +665,15 @@ pub fn execute_installation_plan(
         dry_run,
     });
 
-    // Phase 3: System configuration files under /mnt/etc
+    // Phase 3: System configuration files under /mnt/etc (including enabling [multilib])
+    let target_multilib_cmd = enable_multilib_cmd("/mnt/etc/pacman.conf");
+    executor.run_shell(&target_multilib_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::SystemConfig,
+        description: target_multilib_cmd,
+        dry_run,
+    });
+
     let etc_files = [
         (Path::new("/mnt/etc/fstab"), plan.fstab.as_str()),
         (Path::new("/mnt/etc/locale.conf"), plan.locale_conf.as_str()),
@@ -548,7 +726,52 @@ pub fn execute_installation_plan(
         }
     }
 
-    // Phase 5: Write & execute chroot finalization script
+    // Phase 5: Provision FurrytiesOS binaries, wallpapers, configs, systemd service, and tty1 autologin into /mnt
+    let provision_cmds = [
+        "mkdir -p /mnt/usr/local/bin && cp -a /usr/local/bin/furryties* /mnt/usr/local/bin/ && chmod 755 /mnt/usr/local/bin/furryties*",
+        "mkdir -p /mnt/usr/share/backgrounds/furryties && if [ -d /usr/share/backgrounds/furryties ]; then cp -a /usr/share/backgrounds/furryties/. /mnt/usr/share/backgrounds/furryties/; fi",
+        "mkdir -p /mnt/etc/skel/.config/furryties && if [ -d /etc/skel/.config/furryties ]; then cp -a /etc/skel/.config/furryties/. /mnt/etc/skel/.config/furryties/; fi",
+        "mkdir -p /mnt/etc/systemd/system && if [ -f /etc/systemd/system/furrytiesd.service ]; then cp -a /etc/systemd/system/furrytiesd.service /mnt/etc/systemd/system/furrytiesd.service; fi",
+    ];
+    for cmd in provision_cmds {
+        executor.run_shell(cmd)?;
+        logs.push(InstallStepLog {
+            phase: InstallPhase::ProvisionFurryties,
+            description: cmd.into(),
+            dry_run,
+        });
+    }
+
+    // Ensure canonical furrytiesd.service, theme.toml (furryties-03.mp4), tty1 autologin, and .bash_profile exist in /mnt
+    let autologin_conf = render_tty1_autologin_conf(&plan.config.username);
+    let provisioned_files = [
+        (
+            Path::new("/mnt/etc/systemd/system/furrytiesd.service"),
+            render_furrytiesd_service(),
+        ),
+        (
+            Path::new("/mnt/etc/skel/.config/furryties/theme.toml"),
+            render_default_theme_toml(),
+        ),
+        (
+            Path::new("/mnt/etc/skel/.bash_profile"),
+            render_installed_bash_profile(),
+        ),
+        (
+            Path::new("/mnt/etc/systemd/system/getty@tty1.service.d/autologin.conf"),
+            autologin_conf.as_str(),
+        ),
+    ];
+    for (path, content) in provisioned_files {
+        executor.write_file(path, content)?;
+        logs.push(InstallStepLog {
+            phase: InstallPhase::ProvisionFurryties,
+            description: format!("write {}", path.display()),
+            dry_run,
+        });
+    }
+
+    // Phase 6: Write & execute chroot finalization script, then cleanly unmount /mnt
     let chroot_script_path = Path::new("/mnt/root/furryties-chroot-install.sh");
     executor.write_file(chroot_script_path, &plan.chroot_script)?;
     logs.push(InstallStepLog {
@@ -563,6 +786,14 @@ pub fn execute_installation_plan(
     logs.push(InstallStepLog {
         phase: InstallPhase::ChrootFinalize,
         description: chroot_cmd.into(),
+        dry_run,
+    });
+
+    let unmount_cmd = "sync && umount -R /mnt || true";
+    executor.run_shell(unmount_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::ChrootFinalize,
+        description: unmount_cmd.into(),
         dry_run,
     });
 

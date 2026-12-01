@@ -20,7 +20,9 @@ use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 use ratatui::Terminal;
-use std::io::stdout;
+use std::io::{stdout, Write};
+use std::process::Command;
+use std::time::Duration;
 
 /// Wizard step progression for `furryties-setup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +76,14 @@ impl WizardStep {
     }
 }
 
+/// High-level exit outcome of the interactive setup wizard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WizardOutcome {
+    Installed,
+    BootLiveDesktop,
+    Cancelled,
+}
+
 /// Pure testable state machine backing the `ratatui` wizard.
 #[derive(Debug, Clone)]
 pub struct WizardState {
@@ -83,25 +93,29 @@ pub struct WizardState {
     pub selected_disk_idx: usize,
     pub selected_region_idx: usize,
     pub dry_run: bool,
+    pub live_iso_mode: bool,
     pub finished: bool,
+    pub boot_live_desktop: bool,
     pub cancelled: bool,
 }
 
 impl WizardState {
     pub fn new(disks: Vec<BlockDevice>, dry_run: bool) -> Self {
-        let mut cfg = InstallConfig::default();
-        if let Some(first) = disks.first() {
-            cfg.target_disk = first.dev_path();
-            cfg.ssd_optimizations = first.is_ssd_like();
-        }
+        let cfg = InstallConfig::for_detected_host(&disks);
+        let selected_disk_idx = disks
+            .iter()
+            .position(|d| d.dev_path() == cfg.target_disk)
+            .unwrap_or(0);
         Self {
             step: WizardStep::Welcome,
             cfg,
             disks,
-            selected_disk_idx: 0,
+            selected_disk_idx,
             selected_region_idx: 0,
             dry_run,
+            live_iso_mode: false,
             finished: false,
+            boot_live_desktop: false,
             cancelled: false,
         }
     }
@@ -114,6 +128,9 @@ impl WizardState {
     pub fn handle_key(&mut self, code: KeyCode) {
         match code {
             KeyCode::Char('q') => self.cancelled = true,
+            KeyCode::Char('l') | KeyCode::Char('L') => {
+                self.boot_live_desktop = true;
+            }
             KeyCode::Backspace => self.step = self.step.prev(),
             KeyCode::Enter => {
                 if let Some(next) = self.step.next() {
@@ -196,8 +213,13 @@ impl WizardState {
 }
 
 pub fn run_wizard(dry_run: bool) -> Result<()> {
+    run_wizard_with_options(dry_run, false).map(|_| ())
+}
+
+pub fn run_wizard_with_options(dry_run: bool, live_iso_mode: bool) -> Result<WizardOutcome> {
     let disks = discover_disks();
     let mut state = WizardState::new(disks, dry_run);
+    state.live_iso_mode = live_iso_mode;
 
     enable_raw_mode()?;
     stdout().execute(EnterAlternateScreen)?;
@@ -216,23 +238,34 @@ pub fn run_wizard(dry_run: bool) -> Result<()> {
                 ])
                 .split(f.area());
 
-            let header = Paragraph::new(
-                " FurrytiesOS Installer — UEFI / LUKS2 / Btrfs Subvolumes / Swiss French ch(fr) ",
-            )
+            let mode_badge = if state.dry_run { "DRY-RUN" } else { "LIVE INSTALL" };
+            let header = Paragraph::new(format!(
+                " FurrytiesOS Installer [{mode_badge}] — UEFI / LUKS2 / Btrfs / Swiss French ch(fr) "
+            ))
             .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
             .block(Block::default().borders(Borders::ALL));
             f.render_widget(header, chunks[0]);
 
             match state.step {
                 WizardStep::Welcome => {
-                    let body = Paragraph::new(
-                        "Welcome to FurrytiesOS.\n\n\
+                    let welcome_text = format!(
+                        "Welcome to FurrytiesOS Configuration & Installation Wizard.\n\n\
+                         Detected Target Disk : {}\n\
+                         Detected GPU Profile : {}\n\
+                         Install Mode         : {}\n\n\
                          This wizard configures GPT/EFI partitioning, optional LUKS2 Argon2id encryption,\n\
                          compressed Btrfs subvolumes (@, @home, @var_log, @var_cache, @snapshots, @swap),\n\
-                         Swiss-French ch(fr) layout, and modular GPU/Gaming/Dev-AI stacks.\n\n\
-                         Press [Enter] to begin, [q] to exit.",
-                    )
-                    .block(Block::default().title(state.step.title()).borders(Borders::ALL));
+                         Swiss-French ch(fr) layout, and provisions all FurrytiesOS binaries, wallpapers,\n\
+                         services, and desktop autologin into your installed system.\n\n\
+                         [Enter] Configure & Install FurrytiesOS to Disk\n\
+                         [l]     Boot Live Desktop Without Installing\n\
+                         [q]     Exit to Recovery Shell",
+                        state.cfg.target_disk,
+                        state.cfg.gpu_stack.label(),
+                        mode_badge,
+                    );
+                    let body = Paragraph::new(welcome_text)
+                        .block(Block::default().title(state.step.title()).borders(Borders::ALL));
                     f.render_widget(body, chunks[1]);
                 }
                 WizardStep::DiskAndEncryption => {
@@ -342,8 +375,10 @@ pub fn run_wizard(dry_run: bool) -> Result<()> {
                 }
             }
 
-            let footer = Paragraph::new(" [Enter] Next  |  [Backspace] Back  |  [q] Quit ")
-                .block(Block::default().borders(Borders::ALL));
+            let footer = Paragraph::new(
+                " [Enter] Next  |  [Backspace] Back  |  [l] Boot Live Desktop Without Installing  |  [q] Quit ",
+            )
+            .block(Block::default().borders(Borders::ALL));
             f.render_widget(footer, chunks[2]);
         }) {
             break Err(err.into());
@@ -352,7 +387,7 @@ pub fn run_wizard(dry_run: bool) -> Result<()> {
         match event::read() {
             Ok(Event::Key(key)) => {
                 state.handle_key(key.code);
-                if state.cancelled || state.finished {
+                if state.cancelled || state.finished || state.boot_live_desktop {
                     break Ok(());
                 }
             }
@@ -364,6 +399,11 @@ pub fn run_wizard(dry_run: bool) -> Result<()> {
     disable_raw_mode()?;
     stdout().execute(LeaveAlternateScreen)?;
     res?;
+
+    if state.boot_live_desktop {
+        println!("\n[furryties-setup] Skipping installation — launching FurrytiesOS Live Desktop...");
+        return Ok(WizardOutcome::BootLiveDesktop);
+    }
 
     if state.finished && !state.cancelled {
         let plan = build_full_installation_plan(&state.cfg);
@@ -383,6 +423,59 @@ pub fn run_wizard(dry_run: bool) -> Result<()> {
             let tag = if entry.dry_run { "[DRY-RUN]" } else { "[OK]" };
             println!("  {tag} {:?}: {}", entry.phase, entry.description);
         }
+
+        if !state.dry_run {
+            prompt_and_reboot_after_install();
+        }
+        return Ok(WizardOutcome::Installed);
     }
-    Ok(())
+
+    Ok(WizardOutcome::Cancelled)
+}
+
+/// Runs a 5-second post-install countdown advising the user to eject the Live ISO if needed
+/// (pressing `Enter` reboots immediately, pressing `q` cancels reboot and returns to shell).
+fn prompt_and_reboot_after_install() {
+    println!("\n======================================================================");
+    println!(" FurrytiesOS is installed and /mnt has been cleanly unmounted.");
+    println!(" Remove/eject the Live ISO media if your VM/BIOS boots optical first.");
+    println!(" Rebooting into your installed FurrytiesOS desktop in 5 seconds...");
+    println!(" Press [Enter] to reboot now, or [q] to stay in the Live shell.");
+    println!("======================================================================");
+
+    let mut should_reboot = true;
+    let raw_enabled = enable_raw_mode().is_ok();
+    for remaining in (1..=5).rev() {
+        print!("\r  Rebooting in {remaining}s... ");
+        let _ = stdout().flush();
+        if event::poll(Duration::from_secs(1)).unwrap_or(false) {
+            if let Ok(Event::Key(key)) = event::read() {
+                match key.code {
+                    KeyCode::Enter => {
+                        should_reboot = true;
+                        break;
+                    }
+                    KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
+                        should_reboot = false;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if raw_enabled {
+        let _ = disable_raw_mode();
+    }
+    println!();
+
+    if should_reboot {
+        println!("[furryties-setup] Rebooting into installed FurrytiesOS...");
+        let status = Command::new("systemctl").arg("reboot").status();
+        if !status.map(|s| s.success()).unwrap_or(false) {
+            let _ = Command::new("reboot").status();
+        }
+    } else {
+        println!("[furryties-setup] Auto-reboot cancelled. Run 'sudo systemctl reboot' when ready.");
+    }
 }

@@ -231,3 +231,36 @@ async fn live_ipc_roundtrip_status_theme_info_and_doctor() {
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn wallpaper_set_offline_persists_theme_toml_without_socket_error() {
+    let dir = std::env::temp_dir().join(format!("furryties-ctl-wp-offline-{}", uuid::Uuid::new_v4()));
+    let cfg_home = dir.join("config");
+    std::fs::create_dir_all(&cfg_home).unwrap();
+    let prev_xdg = std::env::var_os("XDG_CONFIG_HOME");
+    std::env::set_var("XDG_CONFIG_HOME", &cfg_home);
+
+    let cli_wp = Cli::try_parse_from([
+        "furryties-ctl",
+        "--socket",
+        dir.join("missing.sock").to_str().unwrap(),
+        "--json",
+        "wallpaper",
+        "set",
+        "/usr/share/backgrounds/furryties/furryties-03.mp4",
+    ])
+    .unwrap();
+    let out = execute(cli_wp).await.expect("offline wallpaper set should persist cleanly");
+    assert!(out.contains("furryties-03.mp4"));
+    assert!(out.contains("\"persisted\": true"));
+
+    let saved = std::fs::read_to_string(cfg_home.join("furryties/theme.toml")).unwrap();
+    assert!(saved.contains("furryties-03.mp4"));
+    assert!(saved.contains("#E8A2B8"));
+
+    match prev_xdg {
+        Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+        None => std::env::remove_var("XDG_CONFIG_HOME"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

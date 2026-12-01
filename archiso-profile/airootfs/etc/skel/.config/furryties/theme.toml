@@ -1,5 +1,6 @@
-# FurrytiesOS Default Theme & Dynamic Matugen Configuration
-wallpaper = "/usr/share/backgrounds/furryties/default.mp4"
+# FurrytiesOS Default Theme & Dynamic Matugen Configuration ("Furryties Lulu Pastel")
+wallpaper = "/usr/share/backgrounds/furryties/furryties-03.mp4"
+seed_hex = "#E8A2B8"
 wallpaper_dir = "/usr/share/backgrounds/furryties"
 wallpaper_mode = "video"
 loop_video = true

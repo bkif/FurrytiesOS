@@ -29,9 +29,9 @@ pub async fn cmd_theme(
             Ok(Response::Theme(t)) => *t,
             Ok(_) => ThemeTokens::default(),
             Err(_) => {
-                // Offline preview fallback directly via furryties-theme
+                // Offline preview fallback directly via furryties-theme (honoring built-in HCT presets)
                 if let Some(wp) = wallpaper {
-                    furryties_theme::theme_from_wallpaper(&wp, !light)?
+                    furryties_theme::theme_from_wallpaper_with_preset(&wp, !light)?
                 } else {
                     furryties_theme::theme_from_hex(seed.as_deref().unwrap_or("#6750A4"), !light)?
                 }
@@ -116,6 +116,88 @@ pub async fn cmd_glass(
     }
 }
 
+/// Updates or creates a `theme.toml` file with the requested wallpaper path and optional preset seed.
+fn persist_wallpaper_to_theme_toml(wallpaper_path: &std::path::Path) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    if let Some(cfg_home) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    {
+        targets.push(cfg_home.join("furryties").join("theme.toml"));
+    }
+    if let Ok(sudo_user) = std::env::var("SUDO_USER") {
+        if !sudo_user.is_empty() && sudo_user != "root" {
+            let p = PathBuf::from("/home")
+                .join(sudo_user)
+                .join(".config/furryties/theme.toml");
+            if p.parent().map(|d| d.exists()).unwrap_or(false) && !targets.contains(&p) {
+                targets.push(p);
+            }
+        }
+    }
+    let live_user_cfg = PathBuf::from("/home/furryties/.config/furryties/theme.toml");
+    if live_user_cfg.parent().map(|d| d.exists()).unwrap_or(false)
+        && !targets.contains(&live_user_cfg)
+    {
+        targets.push(live_user_cfg);
+    }
+
+    let is_video = furryties_theme::is_video_wallpaper_ext(wallpaper_path);
+    let preset_seed = furryties_theme::preset_seed_for_wallpaper(wallpaper_path);
+    let wp_escaped = wallpaper_path.display().to_string().replace('"', "\\\"");
+    let mode = if is_video { "video" } else { "image" };
+
+    let mut written = Vec::new();
+    for target in targets {
+        if let Some(parent) = target.parent() {
+            if std::fs::create_dir_all(parent).is_err() {
+                continue;
+            }
+        }
+        let existing = std::fs::read_to_string(&target).unwrap_or_default();
+        let mut out_lines = Vec::new();
+        let mut saw_wallpaper = false;
+        let mut saw_mode = false;
+        let mut saw_seed = false;
+
+        for line in existing.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("wallpaper ") || trimmed.starts_with("wallpaper=") {
+                out_lines.push(format!("wallpaper = \"{wp_escaped}\""));
+                saw_wallpaper = true;
+            } else if trimmed.starts_with("wallpaper_mode ") || trimmed.starts_with("wallpaper_mode=")
+            {
+                out_lines.push(format!("wallpaper_mode = \"{mode}\""));
+                saw_mode = true;
+            } else if (trimmed.starts_with("seed_hex ") || trimmed.starts_with("seed_hex="))
+                && preset_seed.is_some()
+            {
+                out_lines.push(format!("seed_hex = \"{}\"", preset_seed.unwrap()));
+                saw_seed = true;
+            } else {
+                out_lines.push(line.to_string());
+            }
+        }
+        if !saw_wallpaper {
+            out_lines.push(format!("wallpaper = \"{wp_escaped}\""));
+        }
+        if !saw_mode {
+            out_lines.push(format!("wallpaper_mode = \"{mode}\""));
+        }
+        if !saw_seed {
+            if let Some(seed) = preset_seed {
+                out_lines.push(format!("seed_hex = \"{seed}\""));
+            }
+        }
+        let mut content = out_lines.join("\n");
+        content.push('\n');
+        if std::fs::write(&target, content).is_ok() {
+            written.push(target);
+        }
+    }
+    written
+}
+
 pub async fn cmd_wallpaper(
     ctx: &CommandContext,
     path: Option<PathBuf>,
@@ -139,23 +221,78 @@ pub async fn cmd_wallpaper(
             } else {
                 "static image"
             };
-            IpcClient::oneshot(
-                &ctx.socket,
-                Request::SetWallpaper(path.clone()),
-                WireFormat::Json,
-                ctx.timeout,
-            )
-            .await
-            .context("failed to set wallpaper")?;
 
-            if using_default_socket && compositor_sock != ctx.socket {
-                let _ = IpcClient::oneshot(
-                    &compositor_sock,
+            let mut daemon_delivered = false;
+            let mut compositor_delivered = false;
+            let mut last_err: Option<anyhow::Error> = None;
+
+            if using_default_socket {
+                for sock in furryties_ipc::daemon_socket_candidates() {
+                    if !sock.exists() {
+                        continue;
+                    }
+                    match IpcClient::oneshot(
+                        &sock,
+                        Request::SetWallpaper(path.clone()),
+                        WireFormat::Json,
+                        ctx.timeout,
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            daemon_delivered = true;
+                            break;
+                        }
+                        Err(e) => last_err = Some(e.into()),
+                    }
+                }
+                for sock in furryties_ipc::compositor_socket_candidates() {
+                    if !sock.exists() {
+                        continue;
+                    }
+                    match IpcClient::oneshot(
+                        &sock,
+                        Request::SetWallpaper(path.clone()),
+                        WireFormat::Json,
+                        ctx.timeout,
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            compositor_delivered = true;
+                            break;
+                        }
+                        Err(e) => last_err = Some(e.into()),
+                    }
+                }
+            } else {
+                match IpcClient::oneshot(
+                    &ctx.socket,
                     Request::SetWallpaper(path.clone()),
                     WireFormat::Json,
                     ctx.timeout,
                 )
-                .await;
+                .await
+                {
+                    Ok(_) => daemon_delivered = true,
+                    Err(e) => last_err = Some(e.into()),
+                }
+            }
+
+            let live_applied = daemon_delivered || compositor_delivered;
+            let persisted_paths = if using_default_socket || !live_applied {
+                persist_wallpaper_to_theme_toml(&path)
+            } else {
+                Vec::new()
+            };
+
+            if !live_applied && persisted_paths.is_empty() {
+                if let Some(err) = last_err {
+                    return Err(err).context("failed to set wallpaper via IPC or persist theme.toml");
+                }
+                anyhow::bail!(
+                    "no running furrytiesd/furryties-compositor IPC socket found and could not write theme.toml"
+                );
             }
 
             if ctx.output.is_json() {
@@ -164,11 +301,20 @@ pub async fn cmd_wallpaper(
                         "action": "set",
                         "path": path,
                         "kind": kind,
+                        "live_applied": live_applied,
+                        "persisted": !persisted_paths.is_empty(),
                     }),
                     ctx.output == OutputMode::JsonCompact,
                 );
             }
-            Ok(format!("Wallpaper ({kind}) updated to {}\n", path.display()))
+            if live_applied {
+                Ok(format!("Wallpaper ({kind}) updated to {}\n", path.display()))
+            } else {
+                Ok(format!(
+                    "Wallpaper ({kind}) saved to theme.toml ({}) — will apply when compositor starts.\n",
+                    path.display()
+                ))
+            }
         }
         WallpaperCommand::Pause => {
             let req = Request::CompositorCommand(CompositorAction::PauseWallpaper);
