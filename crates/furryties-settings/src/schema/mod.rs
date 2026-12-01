@@ -10,7 +10,10 @@ pub mod input;
 pub mod network;
 pub mod power;
 
-pub use appearance::{AppearanceSettings, ContrastSetting, ThemeVariantSetting};
+pub use appearance::{
+    builtin_wallpaper_presets, preset_for_wallpaper_path, AppearanceSettings,
+    BuiltinWallpaperPreset, ContrastSetting, ThemeVariantSetting,
+};
 pub use audio::{AudioSettings, PipeWireLatencyProfile};
 pub use dev_ai::DevAiSettings;
 pub use display::{DisplaySettings, OutputConfig, OutputTransform, VrrPolicy};

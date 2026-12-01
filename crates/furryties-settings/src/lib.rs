@@ -164,8 +164,9 @@ impl SettingsApp {
         )
     }
 
-    /// Selects a new desktop wallpaper, automatically extracts a harmonized Matugen HCT
-    /// seed color when enabled, updates live theme tokens, and returns the IPC
+    /// Selects a new desktop wallpaper, automatically applies a curated built-in Matugen HCT
+    /// preset (e.g. `#E8A2B8` for `"Furryties Lulu Pastel"` / `furryties-03.mp4`) or extracts
+    /// a harmonized seed color when enabled, updates live theme tokens, and returns the IPC
     /// [`furryties_ipc::protocol::Request::SetWallpaper`] command for immediate broadcast.
     pub fn select_wallpaper(
         &mut self,
@@ -175,23 +176,44 @@ impl SettingsApp {
         if !wp_path.is_file() {
             anyhow::bail!("wallpaper file does not exist: {}", wp_path.display());
         }
-        self.settings.appearance.wallpaper = Some(wp_path.clone());
-        self.settings.appearance.wallpaper_mode =
-            if furryties_theme::is_video_wallpaper_ext(&wp_path) {
-                "video".to_string()
-            } else {
-                "image".to_string()
-            };
-        if self.settings.appearance.extract_seed_from_wallpaper {
+        self.settings.appearance.apply_wallpaper_selection(&wp_path);
+        if self.settings.appearance.extract_seed_from_wallpaper
+            && furryties_theme::preset_seed_for_wallpaper(&wp_path).is_none()
+        {
             if let Ok(tokens) =
                 furryties_theme::theme_from_wallpaper(&wp_path, self.settings.appearance.dark_mode)
             {
                 self.settings.appearance.seed_hex = tokens.seed_hex;
             }
         }
+        self.wallpaper_studio.active_path = Some(wp_path.clone());
         self.refresh_theme();
         self.ui.dirty = true;
         Ok(furryties_ipc::protocol::Request::SetWallpaper(wp_path))
+    }
+
+    /// Selects a wallpaper and returns both the [`furryties_ipc::protocol::Request::SetWallpaper`]
+    /// command and the paired Matugen HCT [`furryties_ipc::protocol::Request::ApplyTheme`] command
+    /// (when seed sync is enabled) so selecting a wallpaper updates both the live looping video
+    /// and the Liquid Glass color scheme over `furryties-ipc`.
+    pub fn select_wallpaper_ipc_requests(
+        &mut self,
+        path: impl AsRef<Path>,
+    ) -> Result<(
+        furryties_ipc::protocol::Request,
+        Option<furryties_ipc::protocol::Request>,
+    )> {
+        let wp_req = self.select_wallpaper(path)?;
+        let theme_req = if self.settings.appearance.extract_seed_from_wallpaper {
+            Some(furryties_ipc::protocol::Request::ApplyTheme {
+                wallpaper: self.settings.appearance.wallpaper.clone(),
+                seed_hex: Some(self.settings.appearance.seed_hex.clone()),
+                dark_mode: self.settings.appearance.dark_mode,
+            })
+        } else {
+            None
+        };
+        Ok((wp_req, theme_req))
     }
 
     /// Dispatches a UI widget `action_id` (such as one-click wallpaper switching or preset

@@ -48,10 +48,19 @@ pub struct WallpaperSurface {
 }
 
 /// Default bundled FurrytiesOS looping video live wallpaper path.
-pub const DEFAULT_WALLPAPER_PATH: &str = "/usr/share/backgrounds/furryties/default.mp4";
+pub const DEFAULT_WALLPAPER_PATH: &str = furryties_theme::DEFAULT_WALLPAPER_PATH;
+
+/// Built-in 24-second looping pastel animated wallpaper ("Furryties Lulu Pastel").
+pub const LULU_PASTEL_WALLPAPER_PATH: &str = furryties_theme::LULU_PASTEL_WALLPAPER_PATH;
+
+/// Frame-0 PNG poster fallback for "Furryties Lulu Pastel".
+pub const LULU_PASTEL_POSTER_PATH: &str = furryties_theme::LULU_PASTEL_POSTER_PATH;
+
+/// Curated pastel rose/lavender Matugen HCT seed paired with "Furryties Lulu Pastel".
+pub const LULU_PASTEL_SEED_HEX: &str = furryties_theme::LULU_PASTEL_SEED_HEX;
 
 /// Default bundled wallpaper gallery directory.
-pub const DEFAULT_WALLPAPER_DIR: &str = "/usr/share/backgrounds/furryties";
+pub const DEFAULT_WALLPAPER_DIR: &str = furryties_theme::DEFAULT_WALLPAPER_DIR;
 
 /// Decoded RGBA8 wallpaper buffer ready for GLES3 / wgpu / llvmpipe texture upload.
 #[derive(Debug, Clone)]
@@ -71,7 +80,7 @@ impl WallpaperSurface {
             .unwrap_or(false);
         let poster_path = initial.as_deref().and_then(|p| {
             if furryties_theme::is_video_wallpaper_ext(p) {
-                furryties_theme::resolve_or_extract_video_poster(p).ok()
+                Self::resolve_poster_for_video(p)
             } else {
                 None
             }
@@ -93,6 +102,33 @@ impl WallpaperSurface {
             slideshow_elapsed_secs: 0.0,
             dim_factor: 1.0,
         }
+    }
+
+    /// Returns all built-in looping animated (`LIVE`) wallpapers registered by FurrytiesOS
+    /// (`default.mp4` and `"Furryties Lulu Pastel"` / `furryties-03.mp4`).
+    pub fn builtin_live_wallpapers() -> &'static [furryties_theme::BuiltinLiveWallpaper] {
+        furryties_theme::BUILTIN_LIVE_WALLPAPERS
+    }
+
+    /// Returns true if `path` refers to a built-in FurrytiesOS animated wallpaper (`default.mp4`
+    /// or `furryties-03.mp4`).
+    pub fn is_builtin_live_wallpaper(path: &std::path::Path) -> bool {
+        furryties_theme::is_builtin_live_wallpaper(path)
+    }
+
+    /// Returns the curated Matugen HCT theme seed hex paired with a built-in wallpaper
+    /// (e.g. `Some("#E8A2B8")` for `furryties-03.mp4`).
+    pub fn preset_seed_for_path(path: &std::path::Path) -> Option<&'static str> {
+        furryties_theme::preset_seed_for_wallpaper(path)
+    }
+
+    /// Resolves a readable frame-0 PNG poster for a video wallpaper, preferring a sibling
+    /// `*-poster.png`, then built-in poster paths (`furryties-03-poster.png`, `default-poster.png`),
+    /// and finally on-demand `ffmpeg` extraction.
+    pub fn resolve_poster_for_video(path: &std::path::Path) -> Option<PathBuf> {
+        furryties_theme::resolve_or_extract_video_poster(path)
+            .ok()
+            .or_else(|| furryties_theme::resolve_builtin_poster_fallback(path))
     }
 
     /// Discovers bundled video and image wallpapers in `/usr/share/backgrounds/furryties`
@@ -137,7 +173,7 @@ impl WallpaperSurface {
                 return None;
             }
             let image_path = if furryties_theme::is_video_wallpaper_ext(p) {
-                furryties_theme::resolve_or_extract_video_poster(p).ok()?
+                Self::resolve_poster_for_video(p)?
             } else {
                 p.to_path_buf()
             };
@@ -167,6 +203,7 @@ impl WallpaperSurface {
         for static_fallback in [
             std::path::Path::new(furryties_theme::DEFAULT_STATIC_WALLPAPER_PATH),
             std::path::Path::new("assets/wallpapers/default-poster.png"),
+            std::path::Path::new("assets/wallpapers/furryties-03-poster.png"),
             std::path::Path::new("assets/wallpapers/default.jpg"),
         ] {
             if let Some(tex) = decode_one(static_fallback) {
@@ -184,7 +221,7 @@ impl WallpaperSurface {
             let src = tex.source_path.clone();
             self.is_video = furryties_theme::is_video_wallpaper_ext(&src);
             self.poster_path = if self.is_video {
-                furryties_theme::resolve_or_extract_video_poster(&src).ok()
+                Self::resolve_poster_for_video(&src)
             } else {
                 None
             };
@@ -213,7 +250,7 @@ impl WallpaperSurface {
             .unwrap_or(path);
         self.is_video = furryties_theme::is_video_wallpaper_ext(&effective_path);
         self.poster_path = if self.is_video {
-            furryties_theme::resolve_or_extract_video_poster(&effective_path).ok()
+            Self::resolve_poster_for_video(&effective_path)
         } else {
             None
         };
@@ -351,5 +388,56 @@ impl WallpaperSurface {
 impl Default for WallpaperSurface {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn recognizes_lulu_pastel_live_wallpaper_poster_and_seed() {
+        let lulu_installed = Path::new(LULU_PASTEL_WALLPAPER_PATH);
+        assert!(furryties_theme::is_video_wallpaper_ext(lulu_installed));
+        assert!(WallpaperSurface::is_builtin_live_wallpaper(lulu_installed));
+        assert!(WallpaperSurface::is_builtin_live_wallpaper(Path::new(
+            DEFAULT_WALLPAPER_PATH
+        )));
+        assert_eq!(
+            WallpaperSurface::preset_seed_for_path(lulu_installed),
+            Some("#E8A2B8")
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "furryties-shell-lulu-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let video = dir.join("furryties-03.mp4");
+        let poster = dir.join("furryties-03-poster.png");
+        std::fs::write(&video, b"lulu-mp4-stub").expect("write stub mp4");
+        image::RgbaImage::from_pixel(16, 9, image::Rgba([0xE8, 0xA2, 0xB8, 0xFF]))
+            .save(&poster)
+            .expect("write lulu poster png");
+
+        assert_eq!(
+            WallpaperSurface::resolve_poster_for_video(&video).as_deref(),
+            Some(poster.as_path())
+        );
+
+        let mut surface = WallpaperSurface::new();
+        surface.transition_to(video.clone());
+        assert!(surface.is_video);
+        assert_eq!(surface.current.as_deref(), Some(video.as_path()));
+        assert_eq!(surface.poster_path.as_deref(), Some(poster.as_path()));
+        assert!(!surface.procedural_fallback);
+        let decoded = surface.decoded.as_ref().expect("poster decoded to RGBA");
+        assert_eq!((decoded.width, decoded.height), (16, 9));
+        assert_eq!(decoded.rgba.len(), 16 * 9 * 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

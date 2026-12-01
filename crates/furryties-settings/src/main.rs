@@ -141,7 +141,7 @@ async fn main() -> Result<()> {
     }
 
     if let Some(wp_path) = &cli.wallpaper {
-        let req = app.select_wallpaper(wp_path)?;
+        let (req, theme_req) = app.select_wallpaper_ipc_requests(wp_path)?;
         app.save()?;
         let _ = IpcClient::oneshot(
             resolve_daemon_socket_path(),
@@ -157,6 +157,22 @@ async fn main() -> Result<()> {
             Duration::from_secs(2),
         )
         .await;
+        if let Some(theme_req) = theme_req {
+            let _ = IpcClient::oneshot(
+                resolve_daemon_socket_path(),
+                theme_req.clone(),
+                WireFormat::Json,
+                Duration::from_secs(2),
+            )
+            .await;
+            let _ = IpcClient::oneshot(
+                resolve_compositor_socket_path(),
+                theme_req,
+                WireFormat::Json,
+                Duration::from_secs(2),
+            )
+            .await;
+        }
         if cli.json {
             println!(
                 "{}",

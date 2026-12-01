@@ -90,6 +90,49 @@ fn default_video_fps() -> u32 {
     30
 }
 
+/// Curated built-in wallpaper and optional Matugen HCT theme seed preset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltinWallpaperPreset {
+    pub id: String,
+    pub display_name: String,
+    pub path: PathBuf,
+    pub poster_path: PathBuf,
+    pub seed_hex: Option<String>,
+    pub is_live: bool,
+    pub duration_secs: u32,
+}
+
+/// Returns FurrytiesOS's curated built-in live wallpaper presets (`default.mp4` and
+/// `"Furryties Lulu Pastel"` / `furryties-03.mp4` paired with pastel rose/lavender `#E8A2B8`).
+pub fn builtin_wallpaper_presets() -> Vec<BuiltinWallpaperPreset> {
+    furryties_theme::BUILTIN_LIVE_WALLPAPERS
+        .iter()
+        .map(|entry| BuiltinWallpaperPreset {
+            id: entry.id.to_string(),
+            display_name: entry.display_name.to_string(),
+            path: PathBuf::from(entry.path),
+            poster_path: PathBuf::from(entry.poster_path),
+            seed_hex: entry.seed_hex.map(str::to_string),
+            is_live: true,
+            duration_secs: entry.duration_secs,
+        })
+        .collect()
+}
+
+/// Looks up a curated built-in wallpaper preset matching `path` by full path or file name.
+pub fn preset_for_wallpaper_path(path: &std::path::Path) -> Option<BuiltinWallpaperPreset> {
+    let entry = furryties_theme::builtin_live_wallpaper_for_path(path)?;
+    Some(BuiltinWallpaperPreset {
+        id: entry.id.to_string(),
+        display_name: entry.display_name.to_string(),
+        path: PathBuf::from(entry.path),
+        poster_path: PathBuf::from(entry.poster_path),
+        seed_hex: entry.seed_hex.map(str::to_string),
+        is_live: true,
+        duration_secs: entry.duration_secs,
+    })
+}
+
 /// Complete Appearance & Liquid Glass settings section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceSettings {
@@ -178,6 +221,25 @@ impl AppearanceSettings {
         if let Some(grain) = patch.noise_grain {
             self.glass_noise_grain = grain.clamp(0.0, 0.15);
         }
+    }
+
+    /// Updates active wallpaper path, media mode (`video` vs `image`), and applies any curated
+    /// built-in Matugen HCT seed preset (such as `#E8A2B8` for `furryties-03.mp4`) when seed
+    /// synchronization is enabled.
+    pub fn apply_wallpaper_selection(&mut self, path: impl AsRef<std::path::Path>) {
+        let wp = path.as_ref().to_path_buf();
+        self.wallpaper_mode = if furryties_theme::is_video_wallpaper_ext(&wp) {
+            "video".to_string()
+        } else {
+            "image".to_string()
+        };
+        if self.extract_seed_from_wallpaper {
+            if let Some(preset_seed) = furryties_theme::preset_seed_for_wallpaper(&wp) {
+                self.seed_hex = preset_seed.to_string();
+            }
+        }
+        self.wallpaper = Some(wp);
+        self.sanitize();
     }
 
     pub fn to_ipc_map(&self) -> BTreeMap<String, SettingValue> {
@@ -284,7 +346,20 @@ impl AppearanceSettings {
                     self.extract_seed_from_wallpaper = *b;
                 }
                 ("wallpaper", SettingValue::Text(s)) if !s.trim().is_empty() => {
-                    self.wallpaper = Some(PathBuf::from(s.trim()));
+                    let wp = PathBuf::from(s.trim());
+                    self.wallpaper = Some(wp.clone());
+                    if !values.contains_key("wallpaper_mode") {
+                        self.wallpaper_mode = if furryties_theme::is_video_wallpaper_ext(&wp) {
+                            "video".to_string()
+                        } else {
+                            "image".to_string()
+                        };
+                    }
+                    if !values.contains_key("seed_hex") && self.extract_seed_from_wallpaper {
+                        if let Some(preset_seed) = furryties_theme::preset_seed_for_wallpaper(&wp) {
+                            self.seed_hex = preset_seed.to_string();
+                        }
+                    }
                 }
                 ("wallpaper_dir", SettingValue::Text(s)) if !s.trim().is_empty() => {
                     self.wallpaper_dir = PathBuf::from(s.trim());

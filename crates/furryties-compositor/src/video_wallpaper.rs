@@ -78,6 +78,43 @@ pub fn is_video_wallpaper(path: &Path) -> bool {
     furryties_theme::is_video_wallpaper_ext(path)
 }
 
+/// Returns the registry of built-in FurrytiesOS looping animated wallpapers (`default.mp4`
+/// and `"Furryties Lulu Pastel"` / `furryties-03.mp4`).
+pub fn builtin_video_wallpapers() -> &'static [furryties_theme::BuiltinLiveWallpaper] {
+    furryties_theme::BUILTIN_LIVE_WALLPAPERS
+}
+
+/// Returns true if `path` matches one of FurrytiesOS's built-in looping animated wallpapers.
+pub fn is_builtin_video_wallpaper(path: &Path) -> bool {
+    furryties_theme::is_builtin_live_wallpaper(path)
+}
+
+/// Returns the expected `*-poster.png` fallback path for a live video wallpaper.
+pub fn expected_video_poster_path(path: &Path) -> Option<PathBuf> {
+    if !is_video_wallpaper(path) {
+        return None;
+    }
+    if let Some(builtin) = furryties_theme::builtin_live_wallpaper_for_path(path) {
+        if path == Path::new(builtin.path) {
+            return Some(PathBuf::from(builtin.poster_path));
+        }
+    }
+    Some(furryties_theme::sibling_poster_path(path))
+}
+
+/// Resolves an existing readable poster fallback image (`*-poster.png`) for a video wallpaper,
+/// checking the sibling sidecar first and then FurrytiesOS built-in poster locations.
+pub fn resolve_video_poster_fallback(path: &Path) -> Option<PathBuf> {
+    furryties_theme::resolve_builtin_poster_fallback(path).or_else(|| {
+        let sibling = furryties_theme::sibling_poster_path(path);
+        if sibling.is_file() {
+            Some(sibling)
+        } else {
+            None
+        }
+    })
+}
+
 /// Detects whether the compositor is running under software GL (`llvmpipe`) or a VM hypervisor
 /// where video wallpaper resolution and framerate should be capped at `1280x720 @ 24fps`.
 pub fn detect_software_or_vm_mode() -> bool {
@@ -695,5 +732,48 @@ mod tests {
         engine.resume();
         assert!(!engine.is_paused());
         engine.stop();
+    }
+
+    #[test]
+    fn builtin_lulu_pastel_wallpaper_loops_seamlessly_with_poster_fallback() {
+        let lulu_path = Path::new(furryties_theme::LULU_PASTEL_WALLPAPER_PATH);
+        let default_path = Path::new(furryties_theme::DEFAULT_WALLPAPER_PATH);
+
+        assert!(is_video_wallpaper(lulu_path));
+        assert!(is_builtin_video_wallpaper(lulu_path));
+        assert!(is_builtin_video_wallpaper(default_path));
+        assert!(builtin_video_wallpapers()
+            .iter()
+            .any(|b| b.id == "furryties-03" && b.duration_secs == 24));
+        assert_eq!(
+            expected_video_poster_path(lulu_path),
+            Some(PathBuf::from(furryties_theme::LULU_PASTEL_POSTER_PATH))
+        );
+
+        let args = build_ffmpeg_stream_args(lulu_path, 1920, 1080, 30);
+        assert!(args.windows(2).any(|w| w == ["-stream_loop", "-1"]));
+        assert!(args.contains(&"-re".to_string()));
+        assert!(args.contains(&"-an".to_string()));
+        assert!(args.windows(2).any(|w| w == ["-r", "30"]));
+        assert!(args.windows(2).any(|w| w == ["-pix_fmt", "rgba"]));
+        assert_eq!(args.last().map(String::as_str), Some("pipe:1"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "furryties-compositor-lulu-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let tmp_video = dir.join("furryties-03.mp4");
+        let tmp_poster = dir.join("furryties-03-poster.png");
+        std::fs::write(&tmp_video, b"stub-mp4").expect("write stub mp4");
+        std::fs::write(&tmp_poster, b"stub-png").expect("write stub png");
+
+        assert_eq!(
+            resolve_video_poster_fallback(&tmp_video).as_deref(),
+            Some(tmp_poster.as_path())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -322,3 +322,60 @@ fn test_wallpaper_discovery_and_one_click_matugen_switch() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_lulu_pastel_live_wallpaper_gallery_and_hct_preset() {
+    let dir = std::env::temp_dir().join(format!("furryties-lulu-wp-dir-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create temp wallpaper dir");
+
+    let lulu_vid = dir.join("furryties-03.mp4");
+    let lulu_poster = dir.join("furryties-03-poster.png");
+    std::fs::write(&lulu_vid, b"lulu-mp4-stub").expect("write lulu mp4 stub");
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([0xE8, 0xA2, 0xB8, 0xFF]))
+        .save(&lulu_poster)
+        .expect("save lulu poster");
+
+    let cfg_path = dir.join("settings.json");
+    let mut app = SettingsApp::new(&cfg_path);
+    app.settings.appearance.wallpaper_dir = dir.clone();
+
+    let gallery = app.available_wallpapers();
+    assert_eq!(gallery.len(), 1);
+    let lulu_card = &gallery[0];
+    assert_eq!(lulu_card.label, "Furryties Lulu Pastel");
+    assert!(lulu_card.is_video);
+    assert_eq!(lulu_card.badge.as_deref(), Some("LIVE"));
+    assert_eq!(lulu_card.poster_path.as_deref(), Some(lulu_poster.as_path()));
+    assert_eq!((lulu_card.width, lulu_card.height), (32, 18));
+    assert_eq!(lulu_card.seed_hex.as_deref(), Some("#E8A2B8"));
+
+    let (wp_req, theme_req) = app
+        .select_wallpaper_ipc_requests(&lulu_vid)
+        .expect("select lulu wallpaper with theme sync");
+    assert_eq!(
+        wp_req,
+        furryties_ipc::protocol::Request::SetWallpaper(lulu_vid.clone())
+    );
+    assert_eq!(
+        theme_req,
+        Some(furryties_ipc::protocol::Request::ApplyTheme {
+            wallpaper: Some(lulu_vid.clone()),
+            seed_hex: Some("#E8A2B8".to_string()),
+            dark_mode: true,
+        })
+    );
+    assert_eq!(app.settings.appearance.wallpaper_mode, "video");
+    assert_eq!(app.settings.appearance.seed_hex, "#E8A2B8");
+    assert_eq!(app.theme.seed_hex, "#E8A2B8");
+
+    let presets = furryties_settings::schema::builtin_wallpaper_presets();
+    assert!(presets.iter().any(|p| p.id == "default" && p.is_live));
+    assert!(presets.iter().any(|p| {
+        p.id == "furryties-03"
+            && p.display_name == "Furryties Lulu Pastel"
+            && p.seed_hex.as_deref() == Some("#E8A2B8")
+            && p.poster_path == std::path::PathBuf::from(furryties_theme::LULU_PASTEL_POSTER_PATH)
+    }));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

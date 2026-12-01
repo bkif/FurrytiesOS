@@ -42,7 +42,42 @@ pub struct StudioWallpaperItem {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub video_meta: Option<VideoProbeMetadata>,
+    #[serde(default)]
+    pub seed_hex: Option<String>,
     pub active: bool,
+}
+
+/// Returns the curated built-in live wallpapers shipped with FurrytiesOS (`default.mp4`
+/// and `"Furryties Lulu Pastel"` / `furryties-03.mp4` with pastel `#E8A2B8` HCT preset).
+pub fn builtin_live_wallpaper_items(active_path: Option<&Path>) -> Vec<StudioWallpaperItem> {
+    furryties_theme::BUILTIN_LIVE_WALLPAPERS
+        .iter()
+        .map(|entry| {
+            let path = PathBuf::from(entry.path);
+            let poster = furryties_theme::resolve_builtin_poster_fallback(&path)
+                .unwrap_or_else(|| PathBuf::from(entry.poster_path));
+            let dims = image::image_dimensions(&poster).ok();
+            let active = active_path.is_some_and(|a| {
+                a == path.as_path()
+                    || a.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(entry.file_name))
+            });
+            StudioWallpaperItem {
+                id: entry.id.to_string(),
+                display_name: entry.display_name.to_string(),
+                path,
+                kind: WallpaperMediaKind::LiveVideo,
+                live_badge: true,
+                poster_path: Some(poster),
+                width: dims.map(|(w, _)| w),
+                height: dims.map(|(_, h)| h),
+                video_meta: None,
+                seed_hex: entry.seed_hex.map(str::to_string),
+                active,
+            }
+        })
+        .collect()
 }
 
 /// Stateful live wallpaper studio browser, metadata prober, and importer.
@@ -103,9 +138,13 @@ impl WallpaperStudio {
         }
 
         let theme_req = if sync_matugen {
-            let seed_hex = furryties_theme::theme_from_wallpaper(&wp, dark_mode)
-                .ok()
-                .map(|t| t.seed_hex);
+            let seed_hex = furryties_theme::preset_seed_for_wallpaper(&wp)
+                .map(str::to_string)
+                .or_else(|| {
+                    furryties_theme::theme_from_wallpaper(&wp, dark_mode)
+                        .ok()
+                        .map(|t| t.seed_hex)
+                });
             Some(Request::ApplyTheme {
                 wallpaper: Some(wp.clone()),
                 seed_hex,
@@ -198,11 +237,15 @@ pub fn scan_wallpaper_directories(
 
 fn build_studio_item(path: &Path, active_path: Option<&Path>) -> StudioWallpaperItem {
     let is_video = furryties_theme::is_video_wallpaper_ext(path);
+    let builtin = furryties_theme::builtin_live_wallpaper_for_path(path);
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("wallpaper");
-    let display_name = humanize_stem(stem);
+    let display_name = builtin
+        .map(|b| b.display_name.to_string())
+        .unwrap_or_else(|| humanize_stem(stem));
+    let seed_hex = builtin.and_then(|b| b.seed_hex).map(str::to_string);
     let active = active_path.is_some_and(|a| a == path);
 
     if is_video {
@@ -210,7 +253,7 @@ fn build_studio_item(path: &Path, active_path: Option<&Path>) -> StudioWallpaper
         let poster_path = if sidecar.is_file() {
             Some(sidecar)
         } else {
-            None
+            furryties_theme::resolve_builtin_poster_fallback(path)
         };
         let video_meta = probe_video_metadata(path).ok();
         let (width, height) = match &video_meta {
@@ -231,6 +274,7 @@ fn build_studio_item(path: &Path, active_path: Option<&Path>) -> StudioWallpaper
             width,
             height,
             video_meta,
+            seed_hex,
             active,
         }
     } else {
@@ -245,6 +289,7 @@ fn build_studio_item(path: &Path, active_path: Option<&Path>) -> StudioWallpaper
             width: dims.map(|(w, _)| w),
             height: dims.map(|(_, h)| h),
             video_meta: None,
+            seed_hex,
             active,
         }
     }
@@ -449,6 +494,71 @@ mod tests {
 
         studio.filter_live_only = true;
         assert_eq!(studio.visible_items().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registers_lulu_pastel_live_wallpaper_with_poster_and_seed_preset() {
+        let builtins = builtin_live_wallpaper_items(Some(Path::new(
+            furryties_theme::LULU_PASTEL_WALLPAPER_PATH,
+        )));
+        let lulu_builtin = builtins
+            .iter()
+            .find(|item| item.id == "furryties-03")
+            .expect("Furryties Lulu Pastel registered as built-in live wallpaper");
+        assert_eq!(lulu_builtin.display_name, "Furryties Lulu Pastel");
+        assert_eq!(lulu_builtin.kind, WallpaperMediaKind::LiveVideo);
+        assert!(lulu_builtin.live_badge);
+        assert!(lulu_builtin.active);
+        assert_eq!(lulu_builtin.seed_hex.as_deref(), Some("#E8A2B8"));
+        assert!(lulu_builtin
+            .poster_path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "furryties-03-poster.png"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "furryties-lulu-studio-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let video = dir.join("furryties-03.mp4");
+        let poster = dir.join("furryties-03-poster.png");
+        std::fs::write(&video, b"lulu-mp4-placeholder").unwrap();
+        image::RgbaImage::from_pixel(16, 9, image::Rgba([0xE8, 0xA2, 0xB8, 0xFF]))
+            .save(&poster)
+            .unwrap();
+
+        let mut studio = WallpaperStudio {
+            scan_dirs: vec![dir.clone()],
+            items: Vec::new(),
+            active_path: None,
+            filter_live_only: false,
+        };
+        assert_eq!(studio.refresh(), 1);
+        let item = &studio.items[0];
+        assert_eq!(item.display_name, "Furryties Lulu Pastel");
+        assert_eq!(item.kind, WallpaperMediaKind::LiveVideo);
+        assert!(item.live_badge);
+        assert_eq!(item.poster_path.as_deref(), Some(poster.as_path()));
+        assert_eq!(item.seed_hex.as_deref(), Some("#E8A2B8"));
+
+        let (wp_req, theme_req) = studio
+            .select_and_build_requests(&video, true, true)
+            .expect("select lulu wallpaper");
+        assert_eq!(wp_req, Request::SetWallpaper(video.clone()));
+        assert_eq!(
+            theme_req,
+            Some(Request::ApplyTheme {
+                wallpaper: Some(video),
+                seed_hex: Some("#E8A2B8".to_string()),
+                dark_mode: true,
+            })
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

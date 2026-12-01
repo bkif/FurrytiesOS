@@ -74,7 +74,7 @@ pub async fn dispatch_compositor_request(
             };
             let theme_path = path.clone();
             if let Ok(Ok(tokens)) = tokio::task::spawn_blocking(move || {
-                furryties_theme::theme_from_wallpaper(&theme_path, dark_mode)
+                furryties_theme::theme_from_wallpaper_with_preset(&theme_path, dark_mode)
             })
             .await
             {
@@ -87,9 +87,14 @@ pub async fn dispatch_compositor_request(
             seed_hex,
             dark_mode,
         } => {
-            let res = if let Some(wp) = wallpaper {
+            let res = if let Some(ref hex) = seed_hex {
+                furryties_theme::theme_from_hex(hex, dark_mode).map(|mut tokens| {
+                    tokens.wallpaper = wallpaper;
+                    tokens
+                })
+            } else if let Some(wp) = wallpaper {
                 match tokio::task::spawn_blocking(move || {
-                    furryties_theme::theme_from_wallpaper(&wp, dark_mode)
+                    furryties_theme::theme_from_wallpaper_with_preset(&wp, dark_mode)
                 })
                 .await
                 {
@@ -102,7 +107,7 @@ pub async fn dispatch_compositor_request(
                     }
                 }
             } else {
-                furryties_theme::theme_from_hex(seed_hex.as_deref().unwrap_or("#6750A4"), dark_mode)
+                furryties_theme::theme_from_hex("#6750A4", dark_mode)
             };
             match res {
                 Ok(tokens) => {
