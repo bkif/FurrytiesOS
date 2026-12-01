@@ -6,7 +6,9 @@ use crate::bootloader::{
     generate_systemd_boot_loader_conf, BootSpec, BootloaderKind, CpuMicrocode,
 };
 use crate::btrfs::{generate_fstab, BtrfsLayout};
-use crate::disk::{build_partition_plan_with_options, BlockDevice, PartitionOptions, SwapMode};
+use crate::disk::{
+    build_partition_plan_with_options, BlockDevice, PartitionOptions, SwapMode, EFI_VOLUME_LABEL,
+};
 use crate::locale::{
     default_swiss_french_preset, render_locale_conf, render_vconsole_conf, render_xkb_environment,
 };
@@ -345,9 +347,14 @@ pub fn resolve_packages(cfg: &InstallConfig) -> Vec<&'static str> {
 /// `fr_CH.UTF-8` locale, `ch-fr` vconsole + XKB, zram, user + sudoers, `furrytiesd.service`).
 pub fn build_chroot_script(cfg: &InstallConfig) -> String {
     let boot_cmd = match cfg.bootloader {
-        BootloaderKind::SystemdBoot => "bootctl install".to_string(),
+        BootloaderKind::SystemdBoot => {
+            "bootctl install || bootctl install --no-variables".to_string()
+        }
         BootloaderKind::Grub2 => {
-            "grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=FURRYTIES && grub-mkconfig -o /boot/grub/grub.cfg".to_string()
+            "(grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=FURRYTIES || \
+              grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=FURRYTIES --removable) && \
+             grub-mkconfig -o /boot/grub/grub.cfg"
+                .to_string()
         }
     };
     let zram_block = if cfg.swap_mode == SwapMode::Zram {
@@ -366,7 +373,7 @@ pub fn build_chroot_script(cfg: &InstallConfig) -> String {
         "#!/usr/bin/env bash\n\
          set -euo pipefail\n\
          ln -sf /usr/share/zoneinfo/{tz} /etc/localtime\n\
-         hwclock --systohc\n\
+         hwclock --systohc || true\n\
          grep -q '^{locale} UTF-8' /etc/locale.gen || echo '{locale} UTF-8' >> /etc/locale.gen\n\
          locale-gen\n\
          printf 'LANG={locale}\\nLC_COLLATE=C\\n' > /etc/locale.conf\n\
@@ -375,12 +382,19 @@ pub fn build_chroot_script(cfg: &InstallConfig) -> String {
          echo '{host}' > /etc/hostname\n\
          sed -i 's|^HOOKS=.*|{hooks}|' /etc/mkinitcpio.conf\n\
          mkinitcpio -P\n\
-         id -u {user} >/dev/null 2>&1 || useradd -m -G wheel,video,audio,seat,docker -s /bin/bash {user}\n\
+         EXTRA_GROUPS=\"\"\n\
+         for g in wheel video audio input seat docker; do\n\
+           if getent group \"$g\" >/dev/null 2>&1; then EXTRA_GROUPS=\"${{EXTRA_GROUPS:+${{EXTRA_GROUPS}},}}${{g}}\"; fi\n\
+         done\n\
+         if ! id -u {user} >/dev/null 2>&1; then\n\
+           useradd -m ${{EXTRA_GROUPS:+-G \"$EXTRA_GROUPS\"}} -s /bin/bash {user}\n\
+           echo '{user}:{user}' | chpasswd\n\
+         fi\n\
          mkdir -p /home/{user}/.config/furryties\n\
          if [ -d /etc/skel/.config/furryties ]; then cp -a /etc/skel/.config/furryties/. /home/{user}/.config/furryties/; fi\n\
          if [ -f /etc/skel/.bash_profile ]; then cp -a /etc/skel/.bash_profile /home/{user}/.bash_profile; fi\n\
          chown -R {user}:{user} /home/{user}\n\
-         echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel\n\
+         echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-wheel\n\
          chmod 440 /etc/sudoers.d/10-wheel\n\
          {zram_block}\
          {boot_cmd}\n\
@@ -496,9 +510,10 @@ pub fn build_full_installation_plan(cfg: &InstallConfig) -> InstallationPlan {
     } else {
         "LABEL=FURRYTIES_ROOT".into()
     };
+    let efi_label_id = format!("LABEL={EFI_VOLUME_LABEL}");
     let fstab = generate_fstab(
         &root_id,
-        "LABEL=FURRYTIES_EFI",
+        &efi_label_id,
         &layout,
         cfg.ssd_optimizations,
         cfg.swap_mode == SwapMode::BtrfsSwapfile,
@@ -789,7 +804,8 @@ pub fn execute_installation_plan(
         dry_run,
     });
 
-    let unmount_cmd = "sync && umount -R /mnt || true";
+    let unmount_cmd =
+        "sync && (swapoff /mnt/swap/swapfile 2>/dev/null || true) && umount -R /mnt || true";
     executor.run_shell(unmount_cmd)?;
     logs.push(InstallStepLog {
         phase: InstallPhase::ChrootFinalize,

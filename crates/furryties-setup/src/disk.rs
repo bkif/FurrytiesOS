@@ -6,6 +6,12 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
 
+/// FAT32 EFI System Partition volume label (9 ASCII chars, safely within the 11-char `mkfs.fat` limit).
+pub const EFI_VOLUME_LABEL: &str = "FURRY_EFI";
+
+/// Maximum volume label length permitted by FAT32 (`mkfs.fat -n`).
+pub const FAT32_MAX_LABEL_LEN: usize = 11;
+
 /// Physical storage transport class used for mount optimization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -100,7 +106,7 @@ pub struct PartitionOptions {
 impl Default for PartitionOptions {
     fn default() -> Self {
         Self {
-            target_disk: "/dev/vda".into(),
+            target_disk: "/dev/sda".into(),
             efi_size_mib: 1024,
             enable_luks2: false,
             luks_mapper_name: "furryties_crypt".into(),
@@ -212,16 +218,17 @@ pub fn build_partition_plan_with_options(opts: &PartitionOptions, layout: &Btrfs
         format!("wipefs --all --force {}", opts.target_disk),
         format!("sgdisk --zap-all {}", opts.target_disk),
         format!(
-            "sgdisk -n 1:0:+{}M -t 1:ef00 -c 1:'FURRYTIES_EFI' {}",
+            "sgdisk -n 1:0:+{}M -t 1:ef00 -c 1:'{}' {}",
             opts.efi_size_mib.max(512),
+            EFI_VOLUME_LABEL,
             opts.target_disk
         ),
         format!(
             "sgdisk -n 2:0:0 -t 2:8300 -c 2:'FURRYTIES_ROOT' {}",
             opts.target_disk
         ),
-        format!("partprobe {}", opts.target_disk),
-        format!("mkfs.fat -F32 -n FURRYTIES_EFI {}", paths.efi_part),
+        format!("partprobe {} && udevadm settle --timeout=10", opts.target_disk),
+        format!("mkfs.fat -F32 -n {} {}", EFI_VOLUME_LABEL, paths.efi_part),
     ];
 
     if opts.enable_luks2 {

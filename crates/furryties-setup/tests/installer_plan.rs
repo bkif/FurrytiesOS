@@ -10,7 +10,7 @@ use furryties_setup::bootloader::{
 use furryties_setup::btrfs::{generate_fstab, BtrfsLayout};
 use furryties_setup::disk::{
     build_partition_plan, execute_plan, parse_human_size_gib, parse_lsblk_json,
-    resolve_partition_paths, StorageTransport, SwapMode,
+    resolve_partition_paths, StorageTransport, SwapMode, EFI_VOLUME_LABEL, FAT32_MAX_LABEL_LEN,
 };
 use furryties_setup::install::{
     build_full_installation_plan, execute_installation_plan, DryRunInstallExecutor, GpuStack,
@@ -92,8 +92,9 @@ fn full_luks2_bootloader_fstab_and_swiss_french_plan() {
     assert!(generate_grub_defaults(&spec).contains("FurrytiesOS"));
     assert!(generate_mkinitcpio_hooks(false).contains("btrfs"));
 
-    let fstab_ssd = generate_fstab("LABEL=FURRYTIES_ROOT", "LABEL=FURRYTIES_EFI", &BtrfsLayout::default(), true, false);
+    let fstab_ssd = generate_fstab("LABEL=FURRYTIES_ROOT", "LABEL=FURRY_EFI", &BtrfsLayout::default(), true, false);
     assert!(fstab_ssd.contains("discard=async"));
+    assert!(fstab_ssd.contains("LABEL=FURRY_EFI"));
 }
 
 #[test]
@@ -203,4 +204,58 @@ fn vm_host_defaults_omit_nvidia_and_wizard_supports_boot_live_desktop() {
     wiz.handle_key(KeyCode::Char('l'));
     assert!(wiz.boot_live_desktop);
     assert!(!wiz.finished);
+}
+
+#[test]
+fn fat32_efi_volume_labels_never_exceed_11_ascii_characters() {
+    assert_eq!(EFI_VOLUME_LABEL, "FURRY_EFI");
+    assert!(EFI_VOLUME_LABEL.len() <= FAT32_MAX_LABEL_LEN);
+    assert!(EFI_VOLUME_LABEL.is_ascii());
+
+    for disk in ["/dev/sda", "/dev/nvme0n1", "/dev/vda"] {
+        let mut cfg = InstallConfig::default();
+        cfg.target_disk = disk.into();
+        let plan = build_full_installation_plan(&cfg);
+
+        let mkfs_cmds: Vec<&String> = plan
+            .partition_commands
+            .iter()
+            .filter(|cmd| cmd.contains("mkfs.fat"))
+            .collect();
+        assert!(!mkfs_cmds.is_empty(), "plan for {disk} must format EFI with mkfs.fat");
+
+        for cmd in mkfs_cmds {
+            let tokens: Vec<&str> = cmd.split_whitespace().collect();
+            let flag_idx = tokens
+                .iter()
+                .position(|t| *t == "-n")
+                .expect("mkfs.fat command must pass -n <LABEL>");
+            let label = tokens
+                .get(flag_idx + 1)
+                .expect("mkfs.fat -n must be followed by a volume label");
+            assert!(
+                label.is_ascii() && label.len() <= FAT32_MAX_LABEL_LEN,
+                "FAT32 label '{label}' in '{cmd}' exceeds {FAT32_MAX_LABEL_LEN}-char ASCII limit"
+            );
+            assert_eq!(*label, EFI_VOLUME_LABEL);
+        }
+
+        assert!(plan.fstab.contains(&format!("LABEL={EFI_VOLUME_LABEL}")));
+        let boot_line = plan
+            .fstab
+            .lines()
+            .find(|l| l.contains("/boot"))
+            .expect("fstab must contain a /boot entry");
+        let efi_fs = boot_line
+            .split_whitespace()
+            .next()
+            .expect("fstab /boot entry must have a filesystem column");
+        let fstab_label = efi_fs
+            .strip_prefix("LABEL=")
+            .expect("fstab /boot entry must mount by LABEL=");
+        assert!(
+            fstab_label.is_ascii() && fstab_label.len() <= FAT32_MAX_LABEL_LEN,
+            "fstab EFI label '{fstab_label}' exceeds {FAT32_MAX_LABEL_LEN}-char FAT32 limit"
+        );
+    }
 }
