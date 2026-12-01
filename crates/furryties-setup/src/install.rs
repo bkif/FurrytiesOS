@@ -410,6 +410,77 @@ pub fn build_chroot_script(cfg: &InstallConfig) -> String {
     )
 }
 
+/// Active fallback Arch Linux mirrors written automatically when `/etc/pacman.d/mirrorlist`
+/// is missing or contains only commented-out `#Server = ...` lines.
+pub const DEFAULT_ARCH_MIRRORS: &[&str] = &[
+    "https://geo.mirror.pkgbuild.com/$repo/os/$arch",
+    "https://mirror.init7.net/archlinux/$repo/os/$arch",
+    "https://pkg.adfinis-on-exoscale.ch/archlinux/$repo/os/$arch",
+];
+
+/// Returns `true` if `mirrorlist_content` contains at least one uncommented `Server = <url>` entry.
+pub fn mirrorlist_has_active_server(mirrorlist_content: &str) -> bool {
+    mirrorlist_content.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return false;
+        }
+        trimmed
+            .strip_prefix("Server")
+            .map(|rest| {
+                let rest = rest.trim_start();
+                rest.starts_with('=') && !rest[1..].trim().is_empty()
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// Renders a ready-to-use Arch Linux `/etc/pacman.d/mirrorlist` with active HTTPS mirrors.
+pub fn render_default_mirrorlist() -> String {
+    let mut out = String::from(
+        "##\n## Arch Linux repository mirrorlist — Provisioned by furryties-setup\n##\n",
+    );
+    for mirror in DEFAULT_ARCH_MIRRORS {
+        out.push_str("Server = ");
+        out.push_str(mirror);
+        out.push('\n');
+    }
+    out
+}
+
+/// Generates a POSIX shell command verifying that `mirrorlist_path` contains at least one
+/// uncommented `Server = ...` entry, writing [`DEFAULT_ARCH_MIRRORS`] automatically if none exist.
+/// Uses single-quoted strings so `$repo` and `$arch` are preserved literally under `set -u`.
+pub fn ensure_mirrorlist_cmd(mirrorlist_path: &str) -> String {
+    let server_lines = DEFAULT_ARCH_MIRRORS
+        .iter()
+        .map(|url| format!("'Server = {url}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "mkdir -p \"$(dirname '{p}')\" && \
+         if ! grep -Eq '^[[:space:]]*Server[[:space:]]*=' '{p}' 2>/dev/null; then \
+           printf '%s\\n' '## Arch Linux repository mirrorlist (furryties-setup fallback)' {lines} > '{p}'; \
+         fi",
+        p = mirrorlist_path,
+        lines = server_lines
+    )
+}
+
+/// Generates a POSIX shell command initializing the pacman keyring if `/etc/pacman.d/gnupg`
+/// is missing or does not yet contain `pubring.gpg`.
+pub fn ensure_pacman_keyring_cmd() -> &'static str {
+    "if [ ! -d /etc/pacman.d/gnupg ] || [ ! -f /etc/pacman.d/gnupg/pubring.gpg ]; then \
+       pacman-key --init && pacman-key --populate archlinux; \
+     fi"
+}
+
+/// Generates a POSIX shell command copying the active live `/etc/pacman.d/mirrorlist`
+/// into `/mnt/etc/pacman.d/mirrorlist` after `pacstrap`.
+pub fn copy_mirrorlist_to_target_cmd() -> &'static str {
+    "mkdir -p /mnt/etc/pacman.d && cp -a /etc/pacman.d/mirrorlist /mnt/etc/pacman.d/mirrorlist"
+}
+
 /// Generates a POSIX shell command ensuring `[multilib]` with `Include = /etc/pacman.d/mirrorlist`
 /// is uncommented (or appended if absent) in `pacman_conf_path`.
 pub fn enable_multilib_cmd(pacman_conf_path: &str) -> String {
@@ -663,7 +734,23 @@ pub fn execute_installation_plan(
         });
     }
 
-    // Phase 2: Ensure [multilib] is enabled on the live ISO pacman.conf, then run pacstrap
+    // Phase 2: Ensure active Arch Linux mirrors, keyring, and [multilib] before pacman -Sy & pacstrap
+    let mirrorlist_cmd = ensure_mirrorlist_cmd("/etc/pacman.d/mirrorlist");
+    executor.run_shell(&mirrorlist_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::Pacstrap,
+        description: mirrorlist_cmd,
+        dry_run,
+    });
+
+    let keyring_cmd = ensure_pacman_keyring_cmd();
+    executor.run_shell(keyring_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::Pacstrap,
+        description: keyring_cmd.into(),
+        dry_run,
+    });
+
     let live_multilib_cmd = format!("{} && pacman -Sy --noconfirm", enable_multilib_cmd("/etc/pacman.conf"));
     executor.run_shell(&live_multilib_cmd)?;
     logs.push(InstallStepLog {
@@ -680,7 +767,15 @@ pub fn execute_installation_plan(
         dry_run,
     });
 
-    // Phase 3: System configuration files under /mnt/etc (including enabling [multilib])
+    // Phase 3: System configuration files under /mnt/etc (mirrorlist, [multilib], fstab, locale)
+    let copy_mirrors_cmd = copy_mirrorlist_to_target_cmd();
+    executor.run_shell(copy_mirrors_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::SystemConfig,
+        description: copy_mirrors_cmd.into(),
+        dry_run,
+    });
+
     let target_multilib_cmd = enable_multilib_cmd("/mnt/etc/pacman.conf");
     executor.run_shell(&target_multilib_cmd)?;
     logs.push(InstallStepLog {

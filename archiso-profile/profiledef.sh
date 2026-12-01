@@ -20,6 +20,7 @@ file_permissions=(
     ["/etc/shadow"]="0:0:400"
     ["/etc/gshadow"]="0:0:400"
     ["/etc/sudoers.d/furryties"]="0:0:440"
+    ["/etc/pacman.d/mirrorlist"]="0:0:644"
     ["/root"]="0:0:750"
     ["/etc/skel/.bash_profile"]="0:0:644"
     ["/home/furryties"]="1000:1000:755"

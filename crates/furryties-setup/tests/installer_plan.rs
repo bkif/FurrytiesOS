@@ -259,3 +259,82 @@ fn fat32_efi_volume_labels_never_exceed_11_ascii_characters() {
         );
     }
 }
+
+#[test]
+fn mirrorlist_fallback_detection_and_target_provisioning() {
+    use furryties_setup::install::{
+        ensure_mirrorlist_cmd, mirrorlist_has_active_server, render_default_mirrorlist,
+    };
+
+    // All-commented archiso default mirrorlist must be flagged as inactive
+    let commented_out = "\
+## Arch Linux repository mirrorlist
+## Worldwide
+#Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
+# Server = https://mirror.init7.net/archlinux/$repo/os/$arch
+";
+    assert!(!mirrorlist_has_active_server(""));
+    assert!(!mirrorlist_has_active_server(commented_out));
+
+    // Rendered default mirrorlist must contain active HTTPS mirrors with literal $repo/$arch
+    let rendered = render_default_mirrorlist();
+    assert!(mirrorlist_has_active_server(&rendered));
+    assert!(rendered.contains("Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch"));
+    assert!(rendered.contains("Server = https://mirror.init7.net/archlinux/$repo/os/$arch"));
+    assert!(rendered.contains("Server = https://pkg.adfinis-on-exoscale.ch/archlinux/$repo/os/$arch"));
+
+    let fallback_cmd = ensure_mirrorlist_cmd("/etc/pacman.d/mirrorlist");
+    assert!(fallback_cmd.contains("geo.mirror.pkgbuild.com/$repo/os/$arch"));
+    assert!(fallback_cmd.contains("mirror.init7.net/archlinux/$repo/os/$arch"));
+    assert!(fallback_cmd.contains("pkg.adfinis-on-exoscale.ch/archlinux/$repo/os/$arch"));
+
+    // Verify execution order: mirrorlist fallback + pacman-key init -> pacman -Sy -> pacstrap -> copy to /mnt
+    let cfg = InstallConfig::default();
+    let plan = build_full_installation_plan(&cfg);
+    let exec = DryRunInstallExecutor::default();
+    let logs = execute_installation_plan(&plan, &exec).expect("dry-run mirrorlist flow");
+
+    let mirror_idx = logs
+        .iter()
+        .position(|l| {
+            l.phase == InstallPhase::Pacstrap
+                && l.description.contains("/etc/pacman.d/mirrorlist")
+                && l.description.contains("geo.mirror.pkgbuild.com")
+        })
+        .expect("mirrorlist validation/fallback must run in Pacstrap phase");
+    let keyring_idx = logs
+        .iter()
+        .position(|l| {
+            l.phase == InstallPhase::Pacstrap
+                && l.description.contains("pacman-key --init")
+                && l.description.contains("pacman-key --populate archlinux")
+        })
+        .expect("pacman-key guard must run in Pacstrap phase");
+    let sync_idx = logs
+        .iter()
+        .position(|l| {
+            l.phase == InstallPhase::Pacstrap && l.description.contains("pacman -Sy --noconfirm")
+        })
+        .expect("pacman -Sy must run in Pacstrap phase");
+    let pacstrap_idx = logs
+        .iter()
+        .position(|l| {
+            l.phase == InstallPhase::Pacstrap && l.description.contains("pacstrap -K /mnt")
+        })
+        .expect("pacstrap must run in Pacstrap phase");
+    let target_mirror_idx = logs
+        .iter()
+        .position(|l| {
+            l.phase == InstallPhase::SystemConfig
+                && l.description.contains("/mnt/etc/pacman.d/mirrorlist")
+        })
+        .expect("active mirrorlist must be copied to /mnt/etc/pacman.d/mirrorlist");
+
+    assert!(mirror_idx < sync_idx, "mirrorlist must be verified before pacman -Sy");
+    assert!(keyring_idx < sync_idx, "pacman-key must be checked before pacman -Sy");
+    assert!(sync_idx < pacstrap_idx, "pacman -Sy must run before pacstrap");
+    assert!(
+        pacstrap_idx < target_mirror_idx,
+        "/mnt/etc/pacman.d/mirrorlist must be copied after pacstrap"
+    );
+}
