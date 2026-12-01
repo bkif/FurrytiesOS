@@ -174,13 +174,38 @@ jobs:
 
           rm -rf release-assets
           mkdir -p release-assets
+          if [[ "out" -ef "release-assets" ]]; then
+            echo "::error::release-assets must be a distinct directory from out/"
+            exit 1
+          fi
+
+          stage_asset() {
+            local src="$1"
+            local dst="$2"
+            local mode="${3:-copy}"
+            if [[ ! -e "$src" ]]; then
+              echo "::error::Missing artifact to stage: ${src}"
+              exit 1
+            fi
+            if [[ -e "$dst" ]] && [[ "$src" -ef "$dst" ]]; then
+              return 0
+            fi
+            rm -f "$dst"
+            if [[ "$mode" == "link" ]]; then
+              ln "$src" "$dst" 2>/dev/null || cp -f "$src" "$dst"
+            else
+              cp -f "$src" "$dst"
+            fi
+          }
 
           # GitHub Releases hard per-asset limit is 2 GiB (2,147,483,648 bytes).
-          # Auto-split at >= 2,040,109,465 bytes (~1950 MiB) into 1900 MiB chunks as a safety net.
-          SPLIT_THRESHOLD=2040109465
+          # Publish single .iso directly up to 2040 MiB (2,139,095,040 bytes);
+          # auto-split at >= 2040 MiB into 1900 MiB chunks as a safety net.
+          SPLIT_THRESHOLD=2139095040
           GH_HARD_LIMIT=2147483648
           ISO_SPLIT="false"
 
+          shopt -s nullglob
           for ISO_FILE in out/*.iso; do
             ISO_NAME="$(basename "$ISO_FILE")"
             ISO_BYTES="$(stat -c%s "$ISO_FILE")"
@@ -189,30 +214,32 @@ jobs:
             echo "Built ISO: ${ISO_NAME} — ${ISO_BYTES} bytes (${ISO_MIB} MiB / ${ISO_GIB} GiB)"
             ls -lh "$ISO_FILE"
 
-            cp "out/${ISO_NAME}.sha256" "release-assets/${ISO_NAME}.sha256"
+            stage_asset "out/${ISO_NAME}.sha256" "release-assets/${ISO_NAME}.sha256" copy
 
             if (( ISO_BYTES >= SPLIT_THRESHOLD )); then
-              echo "::warning::${ISO_NAME} (${ISO_MIB} MiB) is >= 1950 MiB; splitting into 1900 MiB release parts."
+              echo "::warning::${ISO_NAME} (${ISO_MIB} MiB) is >= 2040 MiB; splitting into 1900 MiB release parts."
               ISO_SPLIT="true"
+              rm -f "out/${ISO_NAME}.part"[0-9]* "out/${ISO_NAME}.parts.sha256"
               split -b 1900M -d "$ISO_FILE" "out/${ISO_NAME}.part"
               (
                 cd out
-                sha256sum "${ISO_NAME}.part"* > "${ISO_NAME}.parts.sha256"
+                shopt -s nullglob
+                sha256sum "${ISO_NAME}.part"[0-9]* > "${ISO_NAME}.parts.sha256"
               )
-              for PART in "out/${ISO_NAME}.part"*; do
-                ln "$PART" "release-assets/$(basename "$PART")" 2>/dev/null || cp "$PART" "release-assets/$(basename "$PART")"
+              for PART in "out/${ISO_NAME}.part"[0-9]*; do
+                stage_asset "$PART" "release-assets/$(basename "$PART")" link
               done
-              cp "out/${ISO_NAME}.parts.sha256" "release-assets/"
+              stage_asset "out/${ISO_NAME}.parts.sha256" "release-assets/${ISO_NAME}.parts.sha256" copy
             else
-              ln "$ISO_FILE" "release-assets/${ISO_NAME}" 2>/dev/null || cp "$ISO_FILE" "release-assets/${ISO_NAME}"
+              stage_asset "$ISO_FILE" "release-assets/${ISO_NAME}" link
             fi
           done
 
           if [[ -f out/furryties-compositor ]]; then
-            ln out/furryties-compositor release-assets/furryties-compositor 2>/dev/null || cp out/furryties-compositor release-assets/furryties-compositor
+            stage_asset "out/furryties-compositor" "release-assets/furryties-compositor" link
           fi
           if [[ -f out/furryties-compositor.sha256 ]]; then
-            cp out/furryties-compositor.sha256 release-assets/furryties-compositor.sha256
+            stage_asset "out/furryties-compositor.sha256" "release-assets/furryties-compositor.sha256" copy
           fi
 
           echo "ISO_SPLIT=${ISO_SPLIT}" >> "$GITHUB_ENV"
