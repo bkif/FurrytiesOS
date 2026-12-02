@@ -481,3 +481,340 @@ fn evdev_keybinds_overlay_compositing_and_cursor_clamping_integration() {
         assert!((92..=108).contains(&blended[2]));
     }
 }
+
+#[test]
+fn dock_hitbox_dispatches_each_app_and_window_close_lifecycle() {
+    use furryties_compositor::drm_blitter::{
+        composite_desktop_overlay, dock_item_rect, hit_test_shell_click, window_close_button_rect,
+        DumbBufferSwapchain, ShellClickAction, DOCK_ITEMS,
+    };
+    use furryties_compositor::input::evdev::{
+        EvdevKeyboardState, BTN_LEFT, KEY_LEFTMETA, KEY_Q,
+    };
+
+    let mut state = FurrytiesCompositorState::new(
+        BackendKind::Headless,
+        OutputInfo {
+            name: "HEADLESS-1".into(),
+            width: 1280,
+            height: 720,
+            refresh_mhz: 60_000,
+            scale: 1.0,
+        },
+    );
+
+    // Verify all 7 Dock buttons map to exact, distinct ShellClickActions
+    let expected = [
+        ShellClickAction::ToggleLauncher,
+        ShellClickAction::DockLaunchApp("furryties-term".into()),
+        ShellClickAction::DockLaunchApp("furryties-files".into()),
+        ShellClickAction::DockLaunchApp("furryties-monitor".into()),
+        ShellClickAction::DockLaunchApp("furryties-code".into()),
+        ShellClickAction::DockLaunchApp("furryties-settings".into()),
+        ShellClickAction::TogglePowerMenu,
+    ];
+    assert_eq!(DOCK_ITEMS.len(), expected.len());
+
+    let snap0 = state.build_desktop_overlay_snapshot();
+    for (idx, exp) in expected.iter().enumerate() {
+        let ir = dock_item_rect(1280, 720, idx);
+        let cx = ir.x + ir.width * 0.5;
+        let cy = ir.y + ir.height * 0.5;
+        assert_eq!(hit_test_shell_click(cx, cy, &snap0), Some(exp.clone()));
+    }
+
+    // Helper to click a Dock item index through pointer click routing
+    let click_dock = |st: &mut FurrytiesCompositorState, idx: usize| {
+        let ir = dock_item_rect(1280, 720, idx);
+        st.pointer.position.x = ir.x + ir.width * 0.5;
+        st.pointer.position.y = ir.y + ir.height * 0.5;
+        st.handle_pointer_click(BTN_LEFT, true)
+    };
+
+    // Click APPS -> toggles launcher
+    assert_eq!(click_dock(&mut state, 0), None);
+    assert!(state.launcher_open);
+    state.dismiss_all_overlays();
+
+    // Click TERM, FILE, MON, CODE, SET -> each spawns its own distinct built-in interactive window
+    let app_slots = [
+        (1usize, "furryties-term"),
+        (2usize, "furryties-files"),
+        (3usize, "furryties-monitor"),
+        (4usize, "furryties-code"),
+        (5usize, "furryties-settings"),
+    ];
+    for (slot, expected_id) in app_slots {
+        assert_eq!(click_dock(&mut state, slot), None);
+        let fid = state.focused_window.expect("focused window after dock click");
+        let win = state.windows.iter().find(|w| w.id == fid).unwrap();
+        assert_eq!(win.app_id, expected_id);
+        assert!(win.app.is_some(), "built-in app must attach InteractiveApp");
+    }
+    assert_eq!(state.windows.len(), 5);
+
+    // Clicking TERM again focuses the existing terminal instead of duplicating or opening Files
+    let term_id = state
+        .windows
+        .iter()
+        .find(|w| w.app_id == "furryties-term")
+        .unwrap()
+        .id;
+    assert_eq!(click_dock(&mut state, 1), None);
+    assert_eq!(state.windows.len(), 5);
+    assert_eq!(state.focused_window, Some(term_id));
+    assert_eq!(state.windows.last().unwrap().id, term_id);
+
+    // Click PWR -> opens interactive Power Menu
+    assert_eq!(click_dock(&mut state, 6), None);
+    assert!(state.power_menu_open);
+    state.dismiss_all_overlays();
+
+    // Step animations to settle window geometry and render to framebuffer
+    state.step_animations(1.0);
+    let snap = state.build_desktop_overlay_snapshot();
+    let mut swap = DumbBufferSwapchain::new(1280, 720, 64);
+    {
+        let mut canvas = swap.back_canvas();
+        canvas.clear_rgb(16, 20, 32);
+        composite_desktop_overlay(&mut canvas, &snap);
+        let top_win = snap.windows.last().unwrap();
+        let px = canvas
+            .get_rgb(
+                (top_win.rect.x + 24.0) as u32,
+                (top_win.rect.y + 44.0) as u32,
+            )
+            .unwrap();
+        assert_ne!(px, [16, 20, 32]);
+    }
+
+    // Close topmost window by clicking its red close dot
+    let target_win = state.windows.last().unwrap().clone();
+    let close_rect = window_close_button_rect(target_win.geometry.current());
+    state.pointer.position.x = close_rect.x + close_rect.width * 0.5;
+    state.pointer.position.y = close_rect.y + close_rect.height * 0.5;
+    state.handle_pointer_click(BTN_LEFT, true);
+    assert_eq!(state.windows.len(), 4);
+    assert!(!state.windows.iter().any(|w| w.id == target_win.id));
+
+    // Close next focused window via Super+Q keybind
+    let mut kb = EvdevKeyboardState::new();
+    kb.process_key_event(KEY_LEFTMETA, 1, &mut state.xkb_translator);
+    let close_dispatch = kb
+        .process_key_event(KEY_Q, 1, &mut state.xkb_translator)
+        .expect("Super+Q must dispatch CloseFocusedWindow");
+    state.handle_keyboard_dispatch(close_dispatch);
+    assert_eq!(state.windows.len(), 3);
+
+    // Cleanly close remaining windows so any PTY child threads exit cleanly
+    let remaining_ids: Vec<u64> = state.windows.iter().map(|w| w.id).collect();
+    for wid in remaining_ids {
+        state.close_window(wid);
+    }
+    assert!(state.windows.is_empty());
+}
+
+#[test]
+fn evdev_key_translation_and_interactive_editor_typing_and_save() {
+    use furryties_compositor::apps::editor::EditorApp;
+    use furryties_compositor::apps::InteractiveApp;
+    use furryties_compositor::input::evdev::{
+        EvdevKeyboardState, KeyboardDispatch, KEY_2, KEY_A, KEY_BACKSPACE, KEY_C, KEY_ENTER,
+        KEY_LEFTCTRL, KEY_LEFTMETA, KEY_RIGHTALT, KEY_S,
+    };
+
+    let mut state = FurrytiesCompositorState::new(
+        BackendKind::Headless,
+        OutputInfo::default(),
+    );
+    let mut kb = EvdevKeyboardState::new();
+
+    // AltGr + 2 on ch(fr) translates to '@'
+    kb.process_key_event(KEY_RIGHTALT, 1, &mut state.xkb_translator);
+    let at_ev = kb
+        .process_key_event(KEY_2, 1, &mut state.xkb_translator)
+        .expect("AltGr+2 must emit AppKey");
+    assert!(matches!(at_ev, KeyboardDispatch::AppKey { ch: Some('@'), .. }));
+    kb.process_key_event(KEY_RIGHTALT, 0, &mut state.xkb_translator);
+
+    // Ctrl+C preserves letter 'c' with mods.ctrl == true
+    kb.process_key_event(KEY_LEFTCTRL, 1, &mut state.xkb_translator);
+    let ctrl_c = kb
+        .process_key_event(KEY_C, 1, &mut state.xkb_translator)
+        .expect("Ctrl+C must emit AppKey");
+    assert!(matches!(
+        ctrl_c,
+        KeyboardDispatch::AppKey {
+            mods,
+            ch: Some('c'),
+            ..
+        } if mods.ctrl
+    ));
+    kb.process_key_event(KEY_LEFTCTRL, 0, &mut state.xkb_translator);
+
+    // Auto-repeat (value == 2) while Super is held must be suppressed
+    kb.process_key_event(KEY_LEFTMETA, 1, &mut state.xkb_translator);
+    assert_eq!(kb.process_key_event(KEY_A, 2, &mut state.xkb_translator), None);
+    kb.process_key_event(KEY_LEFTMETA, 0, &mut state.xkb_translator);
+
+    // Interactive EditorApp typing, backspace, newline, and Ctrl+S disk persistence
+    let tmp_path = std::env::temp_dir().join(format!(
+        "furryties_editor_test_{}.txt",
+        std::process::id()
+    ));
+    std::fs::write(&tmp_path, "hi\n").expect("seed temp file");
+
+    let mut editor = EditorApp::new();
+    editor.load_file(&tmp_path).expect("load temp file");
+    assert_eq!(editor.lines, vec!["hi".to_string()]);
+    editor.cursor_col = 2;
+
+    let mods_none = furryties_compositor::input::keybinds::Modifiers::default();
+    editor.handle_key(KEY_A, mods_none, Some('!'));
+    editor.handle_key(KEY_ENTER, mods_none, None);
+    editor.handle_key(KEY_A, mods_none, Some('x'));
+    editor.handle_key(KEY_A, mods_none, Some('y'));
+    editor.handle_key(KEY_BACKSPACE, mods_none, None);
+    assert!(editor.dirty);
+    assert_eq!(editor.lines, vec!["hi!".to_string(), "x".to_string()]);
+
+    let mut mods_ctrl = mods_none;
+    mods_ctrl.ctrl = true;
+    let save_cmd = editor.handle_key(KEY_S, mods_ctrl, Some('s'));
+    assert!(matches!(save_cmd, furryties_compositor::apps::AppCommand::Toast(_)));
+    assert!(!editor.dirty);
+    assert_eq!(std::fs::read_to_string(&tmp_path).unwrap(), "hi!\nx\n");
+    let _ = std::fs::remove_file(&tmp_path);
+}
+
+#[test]
+fn terminal_ansi_buffer_and_pty_key_encoding() {
+    use furryties_compositor::apps::terminal::{encode_key_for_pty, TerminalBuffer};
+    use furryties_compositor::input::evdev::{
+        KEY_BACKSPACE, KEY_C, KEY_D, KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_RIGHT, KEY_TAB, KEY_UP,
+    };
+    use furryties_compositor::input::keybinds::Modifiers;
+
+    let mut buf = TerminalBuffer::new(40, 8);
+    buf.feed_bytes(b"\x1b]0;furryties@arch:~\x07");
+    assert_eq!(buf.osc_title.as_deref(), Some("furryties@arch:~"));
+
+    buf.feed_bytes(b"\x1b[32mhello\x1b[0m world\r\nline2");
+    assert_eq!(buf.screen[0][0].ch, 'h');
+    assert_eq!(buf.screen[0][0].fg, [166, 227, 161]); // SGR 32 green
+    assert_eq!(buf.screen[0][6].ch, 'w');
+    assert!(buf.screen_text().contains("hello world"));
+    assert!(buf.screen_text().contains("line2"));
+
+    // Clear screen resets cursor and contents
+    buf.feed_bytes(b"\x1b[2J\x1b[Hfresh");
+    assert_eq!(buf.cur_row, 0);
+    assert_eq!(buf.cur_col, 5);
+    assert!(buf.screen_text().starts_with("fresh"));
+
+    // Scrollback accumulates overflow rows
+    for i in 0..12 {
+        buf.feed_bytes(format!("\r\nrow-{i}").as_bytes());
+    }
+    assert!(!buf.scrollback.is_empty());
+
+    // PTY key byte encoding
+    let plain = Modifiers::default();
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    assert_eq!(encode_key_for_pty(KEY_ENTER, plain, None), Some(vec![b'\r']));
+    assert_eq!(encode_key_for_pty(KEY_BACKSPACE, plain, None), Some(vec![0x7f]));
+    assert_eq!(encode_key_for_pty(KEY_TAB, plain, None), Some(vec![b'\t']));
+    assert_eq!(encode_key_for_pty(KEY_C, ctrl, Some('c')), Some(vec![0x03]));
+    assert_eq!(encode_key_for_pty(KEY_D, ctrl, Some('d')), Some(vec![0x04]));
+    assert_eq!(encode_key_for_pty(KEY_UP, plain, None), Some(b"\x1b[A".to_vec()));
+    assert_eq!(encode_key_for_pty(KEY_DOWN, plain, None), Some(b"\x1b[B".to_vec()));
+    assert_eq!(encode_key_for_pty(KEY_RIGHT, plain, None), Some(b"\x1b[C".to_vec()));
+    assert_eq!(encode_key_for_pty(KEY_LEFT, plain, None), Some(b"\x1b[D".to_vec()));
+}
+
+#[test]
+fn interactive_files_launcher_settings_and_power_apps() {
+    use furryties_compositor::apps::files::FilesApp;
+    use furryties_compositor::apps::launcher::LauncherApp;
+    use furryties_compositor::apps::power::PowerMenuApp;
+    use furryties_compositor::apps::{AppCommand, InteractiveApp};
+    use furryties_compositor::input::evdev::{KEY_ENTER, KEY_A};
+    use furryties_compositor::input::keybinds::Modifiers;
+
+    // FilesApp real directory listing & navigation
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "furryties_files_test_{}",
+        std::process::id()
+    ));
+    let sub_dir = tmp_dir.join("alpha_dir");
+    let _ = std::fs::create_dir_all(&sub_dir);
+    let note_file = tmp_dir.join("readme.txt");
+    let wp_file = tmp_dir.join("clip.mp4");
+    std::fs::write(&note_file, "hello furryties").unwrap();
+    std::fs::write(&wp_file, b"mp4stub").unwrap();
+
+    let mut files = FilesApp::new_at(tmp_dir.clone());
+    assert!(files.entries.iter().any(|e| e.name == ".."));
+    assert!(files.entries.iter().any(|e| e.name == "alpha_dir" && e.is_dir));
+    assert!(files.entries.iter().any(|e| e.name == "readme.txt" && !e.is_dir));
+
+    // Selecting readme.txt emits OpenFileInEditor
+    let txt_idx = files.entries.iter().position(|e| e.name == "readme.txt").unwrap();
+    files.selected = txt_idx;
+    assert_eq!(files.activate_selected(), AppCommand::OpenFileInEditor(note_file.clone()));
+
+    // Selecting clip.mp4 emits SetWallpaper
+    let wp_idx = files.entries.iter().position(|e| e.name == "clip.mp4").unwrap();
+    files.selected = wp_idx;
+    assert_eq!(files.activate_selected(), AppCommand::SetWallpaper(wp_file.clone()));
+
+    // Entering alpha_dir updates current_dir; navigate_up returns to tmp_dir
+    let sub_idx = files.entries.iter().position(|e| e.name == "alpha_dir").unwrap();
+    files.selected = sub_idx;
+    assert_eq!(files.activate_selected(), AppCommand::None);
+    assert_eq!(files.current_dir, sub_dir);
+    files.navigate_up();
+    assert_eq!(files.current_dir, tmp_dir);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    // LauncherApp live filtering & RunInTerminal fallback
+    let mut launcher = LauncherApp::new();
+    let plain = Modifiers::default();
+    for c in "mon".chars() {
+        launcher.handle_key(KEY_A, plain, Some(c));
+    }
+    let items = launcher.filtered_items();
+    assert_eq!(items[0].app_id.as_deref(), Some("furryties-monitor"));
+    assert_eq!(
+        launcher.handle_key(KEY_ENTER, plain, None),
+        AppCommand::LaunchApp("furryties-monitor".into())
+    );
+
+    for c in "uname -a".chars() {
+        launcher.handle_key(KEY_A, plain, Some(c));
+    }
+    assert_eq!(
+        launcher.handle_key(KEY_ENTER, plain, None),
+        AppCommand::RunInTerminal("uname -a".into())
+    );
+
+    // PowerMenuApp clickable buttons
+    let mut pwr = PowerMenuApp::new();
+    let pr = Rect::new(400.0, 260.0, 480.0, 180.0);
+    let expected_cmds = [
+        AppCommand::PowerReboot,
+        AppCommand::PowerShutdown,
+        AppCommand::PowerSwitchTty2,
+        AppCommand::CloseSelf,
+    ];
+    for (idx, exp) in expected_cmds.iter().enumerate() {
+        let br = PowerMenuApp::button_rect(pr, idx);
+        let cmd = pwr.handle_click(br.x + br.width * 0.5, br.y + br.height * 0.5, pr);
+        assert_eq!(&cmd, exp);
+    }
+}
+

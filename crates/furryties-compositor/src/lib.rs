@@ -3,6 +3,7 @@
 //! `ch(fr)` XKB translation, gestures, pointer constraints, damage tracking,
 //! Liquid Glass scene graph compilation, and compositor state orchestration.
 
+pub mod apps;
 pub mod backend;
 pub mod drm_blitter;
 pub mod gestures;

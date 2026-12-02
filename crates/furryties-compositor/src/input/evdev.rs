@@ -7,7 +7,7 @@
 //! axis range normalization).
 
 use crate::input::keybinds::{match_keybind, KeybindOutcome, Modifiers};
-use crate::input::xkb_ch_fr::{ModifierMask, XkbTranslator};
+use crate::input::xkb_ch_fr::{ModifierMask, TranslatedKey, XkbTranslator};
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
@@ -30,11 +30,14 @@ pub const KEY_7: u16 = 8;
 pub const KEY_8: u16 = 9;
 pub const KEY_9: u16 = 10;
 pub const KEY_0: u16 = 11;
+pub const KEY_BACKSPACE: u16 = 14;
 pub const KEY_TAB: u16 = 15;
 pub const KEY_Q: u16 = 16;
 pub const KEY_E: u16 = 18;
+pub const KEY_R: u16 = 19;
 pub const KEY_ENTER: u16 = 28;
 pub const KEY_LEFTCTRL: u16 = 29;
+pub const KEY_A: u16 = 30;
 pub const KEY_S: u16 = 31;
 pub const KEY_D: u16 = 32;
 pub const KEY_F: u16 = 33;
@@ -44,6 +47,7 @@ pub const KEY_C: u16 = 46;
 pub const KEY_V: u16 = 47;
 pub const KEY_N: u16 = 49;
 pub const KEY_M: u16 = 50;
+pub const KEY_SLASH: u16 = 53;
 pub const KEY_RIGHTSHIFT: u16 = 54;
 pub const KEY_LEFTALT: u16 = 56;
 pub const KEY_SPACE: u16 = 57;
@@ -51,6 +55,15 @@ pub const KEY_CAPSLOCK: u16 = 58;
 pub const KEY_KPENTER: u16 = 96;
 pub const KEY_RIGHTCTRL: u16 = 97;
 pub const KEY_RIGHTALT: u16 = 100;
+pub const KEY_HOME: u16 = 102;
+pub const KEY_UP: u16 = 103;
+pub const KEY_PAGEUP: u16 = 104;
+pub const KEY_LEFT: u16 = 105;
+pub const KEY_RIGHT: u16 = 106;
+pub const KEY_END: u16 = 107;
+pub const KEY_DOWN: u16 = 108;
+pub const KEY_PAGEDOWN: u16 = 109;
+pub const KEY_DELETE: u16 = 111;
 pub const KEY_LEFTMETA: u16 = 125;
 pub const KEY_RIGHTMETA: u16 = 126;
 
@@ -186,6 +199,18 @@ pub struct EvdevKeyboardState {
     pub caps_lock: bool,
 }
 
+/// Result of decoding an evdev keyboard event into either a global compositor keybind
+/// or a translated key/character event destined for the focused interactive window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyboardDispatch {
+    Keybind(KeybindOutcome),
+    AppKey {
+        keycode: u16,
+        mods: Modifiers,
+        ch: Option<char>,
+    },
+}
+
 impl EvdevKeyboardState {
     pub fn new() -> Self {
         Self::default()
@@ -211,17 +236,9 @@ impl EvdevKeyboardState {
         }
     }
 
-    /// Processes an evdev key event (`value`: `0` = release, `1` = press, `2` = repeat).
-    /// Updates modifier state, synchronizes `translator.modifiers`, and returns a matched
-    /// [`KeybindOutcome`] on non-repeat key press.
-    pub fn process_key(
-        &mut self,
-        keycode: u16,
-        value: i32,
-        translator: &mut XkbTranslator,
-    ) -> Option<KeybindOutcome> {
+    fn update_modifier(&mut self, keycode: u16, value: i32) -> bool {
         let pressed = value != 0;
-        let is_modifier = match keycode {
+        match keycode {
             KEY_LEFTMETA => {
                 self.left_super = pressed;
                 true
@@ -261,8 +278,19 @@ impl EvdevKeyboardState {
                 true
             }
             _ => false,
-        };
+        }
+    }
 
+    /// Processes an evdev key event (`value`: `0` = release, `1` = press, `2` = repeat).
+    /// Updates modifier state, synchronizes `translator.modifiers`, and returns a matched
+    /// [`KeybindOutcome`] on non-repeat key press.
+    pub fn process_key(
+        &mut self,
+        keycode: u16,
+        value: i32,
+        translator: &mut XkbTranslator,
+    ) -> Option<KeybindOutcome> {
+        let is_modifier = self.update_modifier(keycode, value);
         translator.modifiers = self.modifier_mask();
 
         // Only fire keybinds on fresh key-down (ignore key release `0` and repeat `2`).
@@ -272,6 +300,59 @@ impl EvdevKeyboardState {
 
         let keysym = translator.keysym_for_evdev(u32::from(keycode))?;
         match_keybind(self.modifiers(), &keysym)
+    }
+
+    /// Full keyboard dispatcher translating both global compositor shortcuts (`Super+*`)
+    /// and interactive application keystrokes (supporting `ch-fr`/US Shift/AltGr/Ctrl
+    /// and auto-repeat `value == 2` for typing, Backspace, and arrow navigation).
+    pub fn process_key_event(
+        &mut self,
+        keycode: u16,
+        value: i32,
+        translator: &mut XkbTranslator,
+    ) -> Option<KeyboardDispatch> {
+        let is_modifier = self.update_modifier(keycode, value);
+        translator.modifiers = self.modifier_mask();
+
+        if is_modifier || value == 0 {
+            return None;
+        }
+
+        let mods = self.modifiers();
+
+        // Fresh key-down: check global compositor keybinds first.
+        if value == 1 {
+            if let Some(keysym) = translator.keysym_for_evdev(u32::from(keycode)) {
+                if let Some(outcome) = match_keybind(mods, &keysym) {
+                    return Some(KeyboardDispatch::Keybind(outcome));
+                }
+            }
+        }
+
+        // Ignore auto-repeat while Super is held so shortcuts never leak into apps.
+        if mods.super_key {
+            return None;
+        }
+
+        let ch = if mods.ctrl {
+            // Preserve base letter for Ctrl+C / Ctrl+D / Ctrl+S / Ctrl+L
+            translator
+                .keysym_for_evdev(u32::from(keycode))
+                .and_then(|s| {
+                    let mut chars = s.chars();
+                    match (chars.next(), chars.next()) {
+                        (Some(c), None) => Some(c),
+                        _ => None,
+                    }
+                })
+        } else {
+            match translator.translate_evdev(u32::from(keycode)) {
+                TranslatedKey::Text(s) => s.chars().next(),
+                TranslatedKey::PendingDeadKey(_) | TranslatedKey::Unmapped => None,
+            }
+        };
+
+        Some(KeyboardDispatch::AppKey { keycode, mods, ch })
     }
 }
 

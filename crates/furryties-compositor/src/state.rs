@@ -4,15 +4,19 @@
 //! `screencopy`), Swiss-French `ch(fr)` input, gestures, pointer constraints,
 //! damage tracking, animations, and Liquid Glass scene graph compilation.
 
+use crate::apps::{
+    create_interactive_app, is_builtin_interactive_app, launcher::LauncherApp, power::PowerMenuApp,
+    window_content_rect, AppCommand, AppHandle,
+};
 use crate::backend::output_manager::OutputManager;
 use crate::backend::{BackendKind, OutputInfo};
 use crate::drm_blitter::{
-    hit_test_shell_click, DesktopOverlaySnapshot, OverlayLayerSurface, OverlayWindow,
-    ShellClickAction,
+    hit_test_shell_click, launcher_rect, power_menu_rect, DesktopOverlaySnapshot,
+    OverlayLayerSurface, OverlayWindow, ShellClickAction,
 };
-use crate::input::evdev::BTN_LEFT;
+use crate::input::evdev::{KeyboardDispatch, BTN_LEFT, KEY_ESC};
 use crate::input::gestures::GestureRecognizer;
-use crate::input::keybinds::{KeybindOutcome, XkbConfig};
+use crate::input::keybinds::{KeybindOutcome, Modifiers, XkbConfig};
 use crate::input::pointer_constraints::PointerState;
 use crate::input::xkb_ch_fr::{KeyboardLayout, XkbTranslator};
 use crate::layout::bsp_tree::{BspTree, SplitAxis};
@@ -112,10 +116,12 @@ pub struct FurrytiesCompositorState {
     pub theme: ThemeTokens,
     pub locked: bool,
     pub launcher_open: bool,
+    pub launcher_app: AppHandle,
     pub control_center_open: bool,
     pub ai_drawer_open: bool,
     pub overview_open: bool,
     pub power_menu_open: bool,
+    pub power_app: AppHandle,
     pub clipboard_open: bool,
     pub calendar_open: bool,
     pub overview: OverviewState,
@@ -205,10 +211,12 @@ impl FurrytiesCompositorState {
             theme,
             locked: false,
             launcher_open: false,
+            launcher_app: AppHandle::new(LauncherApp::new()),
             control_center_open: false,
             ai_drawer_open: false,
             overview_open: false,
             power_menu_open: false,
+            power_app: AppHandle::new(PowerMenuApp::new()),
             clipboard_open: false,
             calendar_open: false,
             overview: OverviewState::default(),
@@ -258,6 +266,7 @@ impl FurrytiesCompositorState {
 
         let mut win = XdgWindow::new(id, app_id_s, title_s, target_ws, initial_rect);
         win.floating = is_floating;
+        win.app = create_interactive_app(&win.app_id);
         self.windows.push(win);
         if !is_floating {
             if let Some(tree) = self.bsp_trees.get_mut(&target_ws) {
@@ -273,9 +282,69 @@ impl FurrytiesCompositorState {
         id
     }
 
-    /// Closes a window by ID, removing it from BSP trees, scratchpads, and pointer constraints.
+    /// Reorders `id` to the top of the window stack so focused windows render and
+    /// hit-test above overlapping siblings.
+    pub fn bring_window_to_front(&mut self, id: u64) {
+        if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+            if pos + 1 < self.windows.len() {
+                let win = self.windows.remove(pos);
+                self.windows.push(win);
+            }
+        }
+    }
+
+    /// Focuses an existing mapped window for `app_id` (preferring the active workspace)
+    /// or spawns and maps a fresh interactive window if none is open yet.
+    pub fn focus_or_launch_app(&mut self, app_id: &str) -> u64 {
+        self.dismiss_all_overlays();
+        let existing = self
+            .windows
+            .iter()
+            .rev()
+            .find(|w| w.app_id == app_id && w.workspace_id == self.active_workspace)
+            .or_else(|| self.windows.iter().rev().find(|w| w.app_id == app_id))
+            .map(|w| (w.id, w.workspace_id));
+
+        if let Some((wid, ws_id)) = existing {
+            self.active_workspace = ws_id;
+            self.focused_window = Some(wid);
+            self.bring_window_to_front(wid);
+            self.sync_wallpaper_occlusion();
+            self.damage.mark_full_damage();
+            return wid;
+        }
+
+        let title = pretty_app_title(app_id);
+        self.map_window(app_id.to_string(), title)
+    }
+
+    /// Polls every mapped built-in interactive app (draining PTY output, `/proc` stats, etc.)
+    /// without blocking the compositor loop. Returns `true` if any window content changed.
+    pub fn tick_interactive_apps(&mut self) -> bool {
+        let mut changed = false;
+        for win in &mut self.windows {
+            if let Some(ref app) = win.app {
+                if app.tick() {
+                    win.title = app.title();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.damage.mark_full_damage();
+        }
+        changed
+    }
+
+    /// Closes a window by ID, terminating any backing PTY/interactive app and removing it
+    /// from BSP trees, scratchpads, and pointer constraints.
     pub fn close_window(&mut self, id: u64) {
         let ws = self.windows.iter().find(|w| w.id == id).map(|w| w.workspace_id);
+        if let Some(win) = self.windows.iter().find(|w| w.id == id) {
+            if let Some(ref app) = win.app {
+                app.shutdown();
+            }
+        }
         self.windows.retain(|w| w.id != id);
         if let Some(ws_id) = ws {
             if let Some(tree) = self.bsp_trees.get_mut(&ws_id) {
@@ -445,6 +514,9 @@ impl FurrytiesCompositorState {
         let mut redraw = false;
         if self.wallpaper_pass.poll_video_frame() {
             self.damage.mark_full_damage();
+            redraw = true;
+        }
+        if self.tick_interactive_apps() {
             redraw = true;
         }
         for win in &mut self.windows {
@@ -619,9 +691,15 @@ impl FurrytiesCompositorState {
                 self.retile_workspace(self.active_workspace);
             }
             CompositorAction::FocusWindow { window_id } => {
-                if let Some(win) = self.windows.iter().find(|w| w.id == window_id) {
-                    self.active_workspace = win.workspace_id;
+                if let Some(ws_id) = self
+                    .windows
+                    .iter()
+                    .find(|w| w.id == window_id)
+                    .map(|w| w.workspace_id)
+                {
+                    self.active_workspace = ws_id;
                     self.focused_window = Some(window_id);
+                    self.bring_window_to_front(window_id);
                     self.sync_wallpaper_occlusion();
                     self.damage.mark_full_damage();
                 }
@@ -1018,6 +1096,202 @@ impl FurrytiesCompositorState {
         }
     }
 
+    /// Executes a [`KeyboardDispatch`] from `/dev/input/event*`, handling global keybinds
+    /// and routing typed characters / navigation keys into the active overlay or focused window.
+    pub fn handle_keyboard_dispatch(&mut self, dispatch: KeyboardDispatch) -> Option<String> {
+        match dispatch {
+            KeyboardDispatch::Keybind(KeybindOutcome::DismissOverlay) => {
+                if self.dismiss_all_overlays() {
+                    return None;
+                }
+                if let Some(fid) = self.focused_window {
+                    if let Some(app) = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == fid)
+                        .and_then(|w| w.app.clone())
+                    {
+                        let cmd = app.handle_key(KEY_ESC, Modifiers::default(), None);
+                        if let Some(win) = self.windows.iter_mut().find(|w| w.id == fid) {
+                            win.title = app.title();
+                        }
+                        self.damage.mark_full_damage();
+                        return self.apply_app_command(Some(fid), cmd);
+                    }
+                }
+                None
+            }
+            KeyboardDispatch::Keybind(outcome) => self.handle_keybind_outcome(outcome),
+            KeyboardDispatch::AppKey { keycode, mods, ch } => {
+                if self.locked || self.session_lock.is_locked() {
+                    return None;
+                }
+                if self.power_menu_open {
+                    let cmd = self.power_app.handle_key(keycode, mods, ch);
+                    self.damage.mark_full_damage();
+                    return self.apply_app_command(None, cmd);
+                }
+                if self.launcher_open {
+                    let cmd = self.launcher_app.handle_key(keycode, mods, ch);
+                    self.damage.mark_full_damage();
+                    return self.apply_app_command(None, cmd);
+                }
+                if let Some(fid) = self.focused_window {
+                    if let Some(app) = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == fid)
+                        .and_then(|w| w.app.clone())
+                    {
+                        let cmd = app.handle_key(keycode, mods, ch);
+                        if let Some(win) = self.windows.iter_mut().find(|w| w.id == fid) {
+                            win.title = app.title();
+                        }
+                        self.damage.mark_full_damage();
+                        return self.apply_app_command(Some(fid), cmd);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// Executes an [`AppCommand`] emitted by an interactive built-in application or overlay.
+    pub fn apply_app_command(
+        &mut self,
+        source_window: Option<u64>,
+        cmd: AppCommand,
+    ) -> Option<String> {
+        match cmd {
+            AppCommand::None => None,
+            AppCommand::LaunchApp(app_id) => match app_id.as_str() {
+                "furryties-power" => self.handle_keybind_outcome(KeybindOutcome::TogglePowerMenu),
+                "furryties-launcher" => self.handle_keybind_outcome(KeybindOutcome::Action(
+                    CompositorAction::ToggleLauncher,
+                )),
+                _ => {
+                    self.focus_or_launch_app(&app_id);
+                    self.set_toast(format!("OPENED {}", pretty_app_title(&app_id).to_ascii_uppercase()));
+                    if is_builtin_interactive_app(&app_id) {
+                        None
+                    } else {
+                        Some(app_id)
+                    }
+                }
+            },
+            AppCommand::OpenFileInEditor(path) => {
+                let wid = self.focus_or_launch_app("furryties-code");
+                if let Some(app) = self
+                    .windows
+                    .iter()
+                    .find(|w| w.id == wid)
+                    .and_then(|w| w.app.clone())
+                {
+                    let ok = app.open_path(&path);
+                    if let Some(win) = self.windows.iter_mut().find(|w| w.id == wid) {
+                        win.title = app.title();
+                    }
+                    let fname = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file");
+                    if ok {
+                        self.set_toast(format!("OPENED {fname} IN CODE"));
+                    } else {
+                        self.set_toast(format!("FAILED TO OPEN {fname}"));
+                    }
+                }
+                self.damage.mark_full_damage();
+                None
+            }
+            AppCommand::SetWallpaper(path) => {
+                let _ = self.set_wallpaper(&path);
+                if let Ok(mut tokens) =
+                    furryties_theme::theme_from_wallpaper_with_preset(&path, self.theme.dark_mode)
+                {
+                    tokens.wallpaper = Some(path.clone());
+                    self.glass_pass.update_uniforms(tokens.glass);
+                    self.theme = tokens;
+                }
+                persist_wallpaper_theme_toml(&path);
+                let fname = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("wallpaper");
+                self.set_toast(format!("WALLPAPER: {fname}"));
+                self.damage.mark_full_damage();
+                None
+            }
+            AppCommand::ApplyThemePreset {
+                seed_hex,
+                dark_mode,
+            } => {
+                if let Ok(mut tokens) = furryties_theme::theme_from_hex(&seed_hex, dark_mode) {
+                    tokens.wallpaper = self.theme.wallpaper.clone();
+                    self.glass_pass.update_uniforms(tokens.glass);
+                    self.theme = tokens;
+                    self.set_toast(format!(
+                        "THEME {} ({})",
+                        seed_hex,
+                        if dark_mode { "DARK" } else { "LIGHT" }
+                    ));
+                    self.damage.mark_full_damage();
+                }
+                None
+            }
+            AppCommand::RunInTerminal(command) => {
+                self.dismiss_all_overlays();
+                let wid = self.map_window("furryties-term", "Furryties Terminal");
+                if let Some(app) = self
+                    .windows
+                    .iter()
+                    .find(|w| w.id == wid)
+                    .and_then(|w| w.app.clone())
+                {
+                    let _ = app.send_command(&command);
+                }
+                self.set_toast(format!("RUN: {command}"));
+                self.damage.mark_full_damage();
+                None
+            }
+            AppCommand::CloseSelf => {
+                if let Some(wid) = source_window {
+                    self.close_window(wid);
+                } else {
+                    self.dismiss_all_overlays();
+                }
+                None
+            }
+            AppCommand::Toast(msg) => {
+                self.set_toast(msg);
+                None
+            }
+            AppCommand::PowerReboot => {
+                self.power_menu_open = false;
+                self.set_toast("REBOOTING SYSTEM...");
+                spawn_detached_system_cmd("systemctl", &["reboot"]);
+                None
+            }
+            AppCommand::PowerShutdown => {
+                self.power_menu_open = false;
+                self.set_toast("SHUTTING DOWN SYSTEM...");
+                spawn_detached_system_cmd("systemctl", &["poweroff"]);
+                None
+            }
+            AppCommand::PowerSwitchTty2 => {
+                self.power_menu_open = false;
+                self.set_toast("SWITCHING TO TTY2...");
+                spawn_detached_system_cmd("chvt", &["2"]);
+                None
+            }
+            AppCommand::PowerLockSession => {
+                self.power_menu_open = false;
+                self.apply_action(CompositorAction::LockSession);
+                None
+            }
+        }
+    }
+
     /// Updates cursor position from an absolute pointer device (e.g., VirtualBox USB tablet)
     /// using normalized `[0.0, 1.0]` axis coordinates.
     pub fn apply_pointer_absolute(&mut self, norm_x: Option<f32>, norm_y: Option<f32>) {
@@ -1033,14 +1307,16 @@ impl FurrytiesCompositorState {
     }
 
     /// Handles a mouse button event at the current cursor position, routing clicks to
-    /// the TopBar, Dock, Overlays, and mapped windows. Returns `Some(binary)` when an
-    /// application should be spawned.
+    /// the TopBar, Dock, Overlays, and interactive mapped windows. Returns `Some(binary)`
+    /// when an external application should be spawned.
     pub fn handle_pointer_click(&mut self, button_code: u16, pressed: bool) -> Option<String> {
         if !pressed || button_code != BTN_LEFT {
             return None;
         }
+        let px = self.pointer.position.x;
+        let py = self.pointer.position.y;
         let snap = self.build_desktop_overlay_snapshot();
-        let action = hit_test_shell_click(self.pointer.position.x, self.pointer.position.y, &snap)?;
+        let action = hit_test_shell_click(px, py, &snap)?;
         match action {
             ShellClickAction::SwitchWorkspace(ws) => {
                 self.apply_action(CompositorAction::SwitchWorkspace { id: ws });
@@ -1062,6 +1338,30 @@ impl FurrytiesCompositorState {
             ShellClickAction::SpawnApp(bin) => {
                 self.handle_keybind_outcome(KeybindOutcome::Spawn(bin))
             }
+            ShellClickAction::DockLaunchApp(bin) => {
+                self.focus_or_launch_app(&bin);
+                self.set_toast(format!(
+                    "OPENED {}",
+                    pretty_app_title(&bin).to_ascii_uppercase()
+                ));
+                if is_builtin_interactive_app(&bin) {
+                    None
+                } else {
+                    Some(bin)
+                }
+            }
+            ShellClickAction::LauncherClick { x, y } => {
+                let lr = launcher_rect(self.output.width, self.output.height);
+                let cmd = self.launcher_app.handle_click(x, y, lr);
+                self.damage.mark_full_damage();
+                self.apply_app_command(None, cmd)
+            }
+            ShellClickAction::PowerMenuClick { x, y } => {
+                let pr = power_menu_rect(self.output.width, self.output.height);
+                let cmd = self.power_app.handle_click(x, y, pr);
+                self.damage.mark_full_damage();
+                self.apply_app_command(None, cmd)
+            }
             ShellClickAction::LockSession => {
                 self.power_menu_open = false;
                 self.apply_action(CompositorAction::LockSession);
@@ -1073,6 +1373,24 @@ impl FurrytiesCompositorState {
             }
             ShellClickAction::FocusWindow(id) => {
                 self.apply_action(CompositorAction::FocusWindow { window_id: id });
+                let hit_info = self.windows.iter().find(|w| w.id == id).map(|w| {
+                    (w.geometry.current(), w.fullscreen, w.app.clone())
+                });
+                if let Some((win_rect, fullscreen, Some(app))) = hit_info {
+                    let content = window_content_rect(win_rect, fullscreen);
+                    if px >= content.x
+                        && px <= content.x + content.width
+                        && py >= content.y
+                        && py <= content.y + content.height
+                    {
+                        let cmd = app.handle_click(px, py, content);
+                        if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
+                            win.title = app.title();
+                        }
+                        self.damage.mark_full_damage();
+                        return self.apply_app_command(Some(id), cmd);
+                    }
+                }
                 None
             }
             ShellClickAction::CloseWindow(id) => {
@@ -1083,7 +1401,7 @@ impl FurrytiesCompositorState {
     }
 
     /// Builds an immutable [`DesktopOverlaySnapshot`] for compositing layer-shell surfaces,
-    /// application windows, fallback Liquid Glass chrome, overlays, and the software cursor
+    /// interactive application windows, Liquid Glass chrome, overlays, and the software cursor
     /// onto `Xrgb8888Canvas`.
     pub fn build_desktop_overlay_snapshot(&self) -> DesktopOverlaySnapshot {
         let mut occupied_mask: u16 = 0;
@@ -1110,6 +1428,7 @@ impl FurrytiesCompositorState {
                 fullscreen: w.fullscreen,
                 opacity: self.animator.window_opacity(w.id),
                 buffer: w.buffer.clone(),
+                app: w.app.clone(),
             })
             .collect();
 
@@ -1167,13 +1486,23 @@ impl FurrytiesCompositorState {
             glass_rim: self.theme.glass.specular_rim_rgba,
             accent_rgb: parse_hex_rgb(&self.theme.primary),
             corner_radius: self.theme.glass.corner_radius,
+            dark_mode: self.theme.dark_mode,
+            seed_hex: self.theme.seed_hex.clone(),
+            active_wallpaper: self
+                .theme
+                .wallpaper
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             windows,
             layer_surfaces,
             launcher_open: self.launcher_open,
+            launcher_app: Some(self.launcher_app.clone()),
             control_center_open: self.control_center_open,
             ai_drawer_open: self.ai_drawer_open,
             overview_open: self.overview_open,
             power_menu_open: self.power_menu_open,
+            power_app: Some(self.power_app.clone()),
             clipboard_open: self.clipboard_open,
             calendar_open: self.calendar_open,
             locked: self.locked || self.session_lock.is_locked(),
@@ -1183,6 +1512,39 @@ impl FurrytiesCompositorState {
             toast_message: self.toast_message.clone(),
         }
     }
+}
+
+fn spawn_detached_system_cmd(program: &str, args: &[&str]) {
+    let _ = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+fn persist_wallpaper_theme_toml(path: &std::path::Path) {
+    let cfg_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+    let Some(base) = cfg_dir else {
+        return;
+    };
+    let dir = base.join("furryties");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let mode = if furryties_theme::is_video_wallpaper_ext(path) {
+        "video"
+    } else {
+        "image"
+    };
+    let content = format!(
+        "wallpaper = \"{}\"\nwallpaper_mode = \"{}\"\nloop_video = true\nvideo_fps = 24\n",
+        path.display(),
+        mode
+    );
+    let _ = std::fs::write(dir.join("theme.toml"), content);
 }
 
 fn pretty_app_title(bin: &str) -> String {

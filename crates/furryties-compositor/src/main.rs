@@ -5,6 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
+use furryties_compositor::apps::is_builtin_interactive_app;
 use furryties_compositor::backend::drm::{
     blit_rgba_cover_to_xrgb8888, composite_batch_onto_xrgb8888, DrmBackend, DrmModesetMode,
     DrmScanoutSession,
@@ -184,26 +185,27 @@ async fn main() -> Result<()> {
             tokio::select! {
                 _ = input_tick.tick() => {
                     let events = evdev_poller.poll_events();
+                    let mut st = anim_state.write().await;
+                    let mut needs_present = false;
                     if !events.is_empty() {
-                        let mut st = anim_state.write().await;
                         let bounds = Rect::new(
                             0.0,
                             0.0,
                             st.output.width as f32,
                             st.output.height as f32,
                         );
-                        let mut needs_present = false;
                         for ev in events {
                             match ev {
                                 EvdevInputEvent::Key { code, value } => {
-                                    let outcome = kb_state.process_key(
+                                    if let Some(dispatch) = kb_state.process_key_event(
                                         code,
                                         value,
                                         &mut st.xkb_translator,
-                                    );
-                                    if let Some(out) = outcome {
-                                        if let Some(bin) = st.handle_keybind_outcome(out) {
-                                            spawn_compositor_app(&bin);
+                                    ) {
+                                        if let Some(bin) = st.handle_keyboard_dispatch(dispatch) {
+                                            if !is_builtin_interactive_app(&bin) {
+                                                spawn_compositor_app(&bin);
+                                            }
                                         }
                                         needs_present = true;
                                     }
@@ -219,7 +221,9 @@ async fn main() -> Result<()> {
                                 }
                                 EvdevInputEvent::Button { code, pressed } => {
                                     if let Some(bin) = st.handle_pointer_click(code, pressed) {
-                                        spawn_compositor_app(&bin);
+                                        if !is_builtin_interactive_app(&bin) {
+                                            spawn_compositor_app(&bin);
+                                        }
                                     }
                                     st.damage.mark_full_damage();
                                     needs_present = true;
@@ -227,21 +231,25 @@ async fn main() -> Result<()> {
                                 EvdevInputEvent::Scroll { .. } => {}
                             }
                         }
+                    }
 
-                        if needs_present {
-                            let (batch, _stats) = st.build_frame_batch();
-                            let overlay = st.build_desktop_overlay_snapshot();
-                            let damage_rects = st.damage.commit_frame(1);
-                            present_compositor_frame(
-                                &anim_drm,
-                                &anim_sw,
-                                &st.wallpaper_pass,
-                                &batch,
-                                &st.theme,
-                                &damage_rects,
-                                Some(&overlay),
-                            );
-                        }
+                    if st.tick_interactive_apps() {
+                        needs_present = true;
+                    }
+
+                    if needs_present {
+                        let (batch, _stats) = st.build_frame_batch();
+                        let overlay = st.build_desktop_overlay_snapshot();
+                        let damage_rects = st.damage.commit_frame(1);
+                        present_compositor_frame(
+                            &anim_drm,
+                            &anim_sw,
+                            &st.wallpaper_pass,
+                            &batch,
+                            &st.theme,
+                            &damage_rects,
+                            Some(&overlay),
+                        );
                     }
                 }
                 _ = tick.tick() => {

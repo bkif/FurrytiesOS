@@ -11,6 +11,7 @@
 //!   overlays with anti-aliased corners and specular Fresnel rim highlights
 //! - Clipped rectangle fills, 1 px borders, and merged `drmModeDirtyFB` clip rects
 
+use crate::apps::{window_content_rect, AppHandle, AppTheme};
 use anyhow::Result;
 use furryties_ui::math::Rect;
 use serde::{Deserialize, Serialize};
@@ -432,11 +433,35 @@ impl<'a> Xrgb8888Canvas<'a> {
 
     /// Draws crisp 5x7 bitmap ASCII text at `(x, y)` with integer pixel `scale`.
     pub fn draw_text_5x7(&mut self, x: i32, y: i32, text: &str, scale: u32, rgb: [u8; 3]) {
+        let clip = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        self.draw_text_5x7_clipped(x, y, text, scale, rgb, clip);
+    }
+
+    /// Draws crisp 5x7 bitmap ASCII text clipped strictly within `clip`.
+    pub fn draw_text_5x7_clipped(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        scale: u32,
+        rgb: [u8; 3],
+        clip: Rect,
+    ) {
         let s = scale.max(1) as i32;
         let advance = 6 * s;
+        let min_x = clip.x.floor().max(0.0) as i32;
+        let min_y = clip.y.floor().max(0.0) as i32;
+        let max_x = (clip.x + clip.width).ceil().min(self.width as f32) as i32;
+        let max_y = (clip.y + clip.height).ceil().min(self.height as f32) as i32;
+        if min_x >= max_x || min_y >= max_y {
+            return;
+        }
         let mut cursor_x = x;
         for ch in text.chars() {
-            let glyph = bitmap_glyph_5x7(ch.to_ascii_uppercase());
+            if cursor_x >= max_x {
+                break;
+            }
+            let glyph = bitmap_glyph_5x7(ch);
             for (row_idx, &row_bits) in glyph.iter().enumerate() {
                 for col_idx in 0..5 {
                     if (row_bits & (1 << (4 - col_idx))) != 0 {
@@ -444,13 +469,13 @@ impl<'a> Xrgb8888Canvas<'a> {
                         let py = y + (row_idx as i32) * s;
                         for dy in 0..s {
                             let yy = py + dy;
-                            if yy < 0 || yy >= self.height as i32 {
+                            if yy < min_y || yy >= max_y {
                                 continue;
                             }
                             let row_base = (yy as usize) * self.pitch_bytes;
                             for dx in 0..s {
                                 let xx = px + dx;
-                                if xx < 0 || xx >= self.width as i32 {
+                                if xx < min_x || xx >= max_x {
                                     continue;
                                 }
                                 let off = row_base + (xx as usize) * 4;
@@ -576,6 +601,7 @@ pub struct OverlayWindow {
     pub fullscreen: bool,
     pub opacity: f32,
     pub buffer: Option<ShmPixelBuffer>,
+    pub app: Option<AppHandle>,
 }
 
 /// Snapshot of a mapped `zwlr_layer_surface_v1` ready for DRM scanout compositing.
@@ -607,13 +633,18 @@ pub struct DesktopOverlaySnapshot {
     pub glass_rim: [f32; 4],
     pub accent_rgb: [u8; 3],
     pub corner_radius: f32,
+    pub dark_mode: bool,
+    pub seed_hex: String,
+    pub active_wallpaper: String,
     pub windows: Vec<OverlayWindow>,
     pub layer_surfaces: Vec<OverlayLayerSurface>,
     pub launcher_open: bool,
+    pub launcher_app: Option<AppHandle>,
     pub control_center_open: bool,
     pub ai_drawer_open: bool,
     pub overview_open: bool,
     pub power_menu_open: bool,
+    pub power_app: Option<AppHandle>,
     pub clipboard_open: bool,
     pub calendar_open: bool,
     pub locked: bool,
@@ -623,21 +654,38 @@ pub struct DesktopOverlaySnapshot {
     pub toast_message: Option<String>,
 }
 
+impl DesktopOverlaySnapshot {
+    pub fn app_theme(&self) -> AppTheme {
+        AppTheme {
+            accent_rgb: self.accent_rgb,
+            dark_mode: self.dark_mode,
+            glass_tint: self.glass_tint,
+            glass_rim: self.glass_rim,
+            active_wallpaper: self.active_wallpaper.clone(),
+            seed_hex: self.seed_hex.clone(),
+            xkb_label: self.xkb_label.clone(),
+        }
+    }
+}
+
 /// Action triggered by clicking on the built-in Liquid Glass desktop shell or mapped windows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ShellClickAction {
     SwitchWorkspace(u8),
     ToggleLauncher,
     ToggleControlCenter,
     TogglePowerMenu,
     SpawnApp(String),
+    DockLaunchApp(String),
+    LauncherClick { x: f32, y: f32 },
+    PowerMenuClick { x: f32, y: f32 },
     LockSession,
     DismissOverlays,
     FocusWindow(u64),
     CloseWindow(u64),
 }
 
-const DOCK_ITEMS: [(&str, &str); 7] = [
+pub const DOCK_ITEMS: [(&str, &str); 7] = [
     ("APPS", "__launcher__"),
     ("TERM", "furryties-term"),
     ("FILE", "furryties-files"),
@@ -647,21 +695,12 @@ const DOCK_ITEMS: [(&str, &str); 7] = [
     ("PWR", "__power__"),
 ];
 
-const LAUNCHER_ENTRIES: [(&str, &str, &str); 6] = [
-    ("TERMINAL", "SUPER+ENTER", "furryties-term"),
-    ("FILES", "SUPER+E", "furryties-files"),
-    ("SYSTEM MONITOR", "SUPER+M", "furryties-monitor"),
-    ("CODE EDITOR", "SUPER+D", "furryties-code"),
-    ("SETTINGS", "SUPER+S", "furryties-settings"),
-    ("AI STUDIO", "SUPER+A", "furryties-ai"),
-];
-
-fn top_bar_rect(w: u32) -> Rect {
+pub fn top_bar_rect(w: u32) -> Rect {
     let margin = 12.0f32;
     Rect::new(margin, 8.0, (w as f32 - margin * 2.0).max(64.0), 34.0)
 }
 
-fn dock_rect(w: u32, h: u32) -> Rect {
+pub fn dock_rect(w: u32, h: u32) -> Rect {
     let item_w = 56.0f32;
     let gap = 8.0f32;
     let pad = 12.0f32;
@@ -672,16 +711,33 @@ fn dock_rect(w: u32, h: u32) -> Rect {
     Rect::new(x, y, clamped_w, 54.0)
 }
 
-fn launcher_rect(w: u32, h: u32) -> Rect {
-    let lw = 520.0f32.min((w as f32 - 48.0).max(200.0));
-    let lh = 340.0f32.min((h as f32 - 120.0).max(160.0));
-    Rect::new(((w as f32) - lw) * 0.5, ((h as f32) - lh) * 0.38, lw, lh)
+/// Exact bounding box for Dock item `idx` (`0..DOCK_ITEMS.len()`), shared between rendering and hit-testing.
+pub fn dock_item_rect(w: u32, h: u32, idx: usize) -> Rect {
+    let dock = dock_rect(w, h);
+    let pad = 12.0f32;
+    let gap = 8.0f32;
+    let count = DOCK_ITEMS.len() as f32;
+    let slot_w = ((dock.width - pad * 2.0 - gap * (count - 1.0)) / count).max(28.0);
+    let clamped_idx = idx.min(DOCK_ITEMS.len().saturating_sub(1));
+    let ix = dock.x + pad + (clamped_idx as f32) * (slot_w + gap);
+    Rect::new(ix, dock.y + 7.0, slot_w, 40.0)
 }
 
-fn power_menu_rect(w: u32, h: u32) -> Rect {
-    let pw = 420.0f32.min((w as f32 - 48.0).max(200.0));
+pub fn launcher_rect(w: u32, h: u32) -> Rect {
+    let lw = 540.0f32.min((w as f32 - 48.0).max(220.0));
+    let lh = 360.0f32.min((h as f32 - 120.0).max(180.0));
+    Rect::new(((w as f32) - lw) * 0.5, ((h as f32) - lh) * 0.36, lw, lh)
+}
+
+pub fn power_menu_rect(w: u32, h: u32) -> Rect {
+    let pw = 480.0f32.min((w as f32 - 48.0).max(240.0));
     let ph = 180.0f32;
-    Rect::new(((w as f32) - pw) * 0.5, ((h as f32) - ph) * 0.45, pw, ph)
+    Rect::new(((w as f32) - pw) * 0.5, ((h as f32) - ph) * 0.44, pw, ph)
+}
+
+/// Exact hit-target rectangle for a decorated window's red close dot.
+pub fn window_close_button_rect(win_rect: Rect) -> Rect {
+    Rect::new(win_rect.x + win_rect.width - 28.0, win_rect.y + 4.0, 24.0, 24.0)
 }
 
 fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
@@ -689,7 +745,7 @@ fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
 }
 
 /// Hit-tests a pointer click `(x, y)` against active overlays, TopBar workspaces,
-/// bottom Dock icons, and mapped application windows.
+/// bottom Dock icons, and Z-sorted mapped application windows.
 pub fn hit_test_shell_click(
     x: f32,
     y: f32,
@@ -703,18 +759,7 @@ pub fn hit_test_shell_click(
         if !rect_contains(pr, x, y) {
             return Some(ShellClickAction::DismissOverlays);
         }
-        let btn_y = pr.y + 84.0;
-        let btn_h = 42.0;
-        let btn_w = ((pr.width - 48.0) / 3.0).max(60.0);
-        let lock_r = Rect::new(pr.x + 16.0, btn_y, btn_w, btn_h);
-        let cancel_r = Rect::new(pr.x + 32.0 + btn_w * 2.0, btn_y, btn_w, btn_h);
-        if rect_contains(lock_r, x, y) {
-            return Some(ShellClickAction::LockSession);
-        }
-        if rect_contains(cancel_r, x, y) {
-            return Some(ShellClickAction::DismissOverlays);
-        }
-        return Some(ShellClickAction::DismissOverlays);
+        return Some(ShellClickAction::PowerMenuClick { x, y });
     }
 
     if snap.launcher_open {
@@ -722,14 +767,7 @@ pub fn hit_test_shell_click(
         if !rect_contains(lr, x, y) {
             return Some(ShellClickAction::DismissOverlays);
         }
-        let row_h = 38.0;
-        for (idx, (_, _, bin)) in LAUNCHER_ENTRIES.iter().enumerate() {
-            let rr = Rect::new(lr.x + 16.0, lr.y + 64.0 + (idx as f32) * (row_h + 4.0), lr.width - 32.0, row_h);
-            if rect_contains(rr, x, y) {
-                return Some(ShellClickAction::SpawnApp((*bin).to_string()));
-            }
-        }
-        return None;
+        return Some(ShellClickAction::LauncherClick { x, y });
     }
 
     // TopBar hit-test (workspaces 1..=9 & right telemetry/control-center toggle)
@@ -748,26 +786,38 @@ pub fn hit_test_shell_click(
         return None;
     }
 
-    // Floating Bottom Dock hit-test
+    // Floating Bottom Dock hit-test using exact shared `dock_item_rect` bounds
     let dock = dock_rect(w, h);
     if rect_contains(dock, x, y) {
-        let pad = 12.0;
-        let inner_w = (dock.width - pad * 2.0).max(1.0);
-        let slot_w = inner_w / (DOCK_ITEMS.len() as f32);
-        let idx = (((x - (dock.x + pad)) / slot_w).floor() as isize)
-            .clamp(0, (DOCK_ITEMS.len() as isize) - 1) as usize;
-        let (_, target) = DOCK_ITEMS[idx];
-        return match target {
-            "__launcher__" => Some(ShellClickAction::ToggleLauncher),
-            "__power__" => Some(ShellClickAction::TogglePowerMenu),
-            app => Some(ShellClickAction::SpawnApp(app.to_string())),
-        };
+        for (idx, (_, target)) in DOCK_ITEMS.iter().enumerate() {
+            let ir = dock_item_rect(w, h, idx);
+            // Include half-gap horizontal margin so clicks right on borders select nearest item cleanly
+            let hit_r = Rect::new(ir.x - 4.0, dock.y, ir.width + 8.0, dock.height);
+            if rect_contains(hit_r, x, y) {
+                return match *target {
+                    "__launcher__" => Some(ShellClickAction::ToggleLauncher),
+                    "__power__" => Some(ShellClickAction::TogglePowerMenu),
+                    app => Some(ShellClickAction::DockLaunchApp(app.to_string())),
+                };
+            }
+        }
+        return None;
     }
 
-    // Mapped windows in reverse Z-order (topmost first)
-    for win in snap.windows.iter().rev() {
+    // Mapped windows sorted by exact render Z-order (tiled -> floating -> fullscreen), checked topmost first
+    let mut z_windows: Vec<&OverlayWindow> = snap.windows.iter().collect();
+    z_windows.sort_by_key(|win| {
+        if win.fullscreen {
+            2u8
+        } else if win.floating {
+            1u8
+        } else {
+            0u8
+        }
+    });
+    for win in z_windows.into_iter().rev() {
         if rect_contains(win.rect, x, y) {
-            let close_btn = Rect::new(win.rect.x + win.rect.width - 28.0, win.rect.y + 4.0, 22.0, 22.0);
+            let close_btn = window_close_button_rect(win.rect);
             if !win.fullscreen && rect_contains(close_btn, x, y) {
                 return Some(ShellClickAction::CloseWindow(win.id));
             }
@@ -778,7 +828,7 @@ pub fn hit_test_shell_click(
     None
 }
 
-/// Composites mapped layer-shell surfaces, application windows (or Liquid Glass window chrome),
+/// Composites mapped layer-shell surfaces, interactive application windows,
 /// built-in fallback Liquid Glass TopBar/Dock/Overlays, and the software cursor onto
 /// `Xrgb8888Canvas` on top of the live video wallpaper.
 pub fn composite_desktop_overlay(
@@ -792,6 +842,7 @@ pub fn composite_desktop_overlay(
         snap.accent_rgb[1] as f32 / 255.0,
         snap.accent_rgb[2] as f32 / 255.0,
     ];
+    let app_theme = snap.app_theme();
 
     // 1. Background & Bottom layer-shell surfaces with attached `wl_shm` buffers
     for ls in &snap.layer_surfaces {
@@ -832,14 +883,14 @@ pub fn composite_desktop_overlay(
                 win.opacity,
             );
         } else {
-            // Native Liquid Glass window chrome fallback while client renders or connects
-            let body_tint = [0.06, 0.07, 0.11, (0.86 * win.opacity).clamp(0.1, 0.96)];
+            // Native Liquid Glass window chrome + live interactive application surface
+            let body_tint = [0.06, 0.07, 0.11, (0.90 * win.opacity).clamp(0.1, 0.98)];
             let rim = if win.focused {
-                [accent[0], accent[1], accent[2], 0.85]
+                [accent[0], accent[1], accent[2], 0.90]
             } else {
                 snap.glass_rim
             };
-            let radius = if win.fullscreen { 0.0 } else { snap.corner_radius.min(16.0) };
+            let radius = if win.fullscreen { 0.0 } else { snap.corner_radius.min(14.0) };
             canvas.blend_rounded_glass_rect(win.rect, radius, body_tint, rim);
 
             if !win.fullscreen && win.rect.height > 44.0 && win.rect.width > 120.0 {
@@ -848,41 +899,46 @@ pub fn composite_desktop_overlay(
                 canvas.fill_rect_alpha(
                     header,
                     if win.focused {
-                        [accent[0] * 0.35 + 0.08, accent[1] * 0.35 + 0.08, accent[2] * 0.35 + 0.12, 0.78]
+                        [accent[0] * 0.35 + 0.08, accent[1] * 0.35 + 0.08, accent[2] * 0.35 + 0.12, 0.84]
                     } else {
-                        [0.10, 0.11, 0.16, 0.72]
+                        [0.10, 0.11, 0.16, 0.76]
                     },
                 );
-                let title_label = if win.title.is_empty() {
-                    win.app_id.as_str()
-                } else {
-                    win.title.as_str()
-                };
-                let max_chars = ((win.rect.width - 56.0).max(12.0) / 7.0) as usize;
-                let clipped: String = title_label.chars().take(max_chars).collect();
-                canvas.draw_text_5x7(
+                let dynamic_title = win
+                    .app
+                    .as_ref()
+                    .map(|a| a.title())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| {
+                        if win.title.is_empty() {
+                            win.app_id.clone()
+                        } else {
+                            win.title.clone()
+                        }
+                    });
+                let max_chars = ((win.rect.width - 56.0).max(12.0) / 6.0) as usize;
+                let clipped: String = dynamic_title.chars().take(max_chars).collect();
+                canvas.draw_text_5x7_clipped(
                     (win.rect.x + 12.0) as i32,
                     (win.rect.y + 11.0) as i32,
                     &clipped,
                     1,
-                    [236, 238, 248],
+                    [238, 240, 250],
+                    header,
                 );
-                // Close dot on top-right
+                // Red close dot on top-right
                 canvas.blend_rounded_glass_rect(
                     Rect::new(win.rect.x + win.rect.width - 22.0, win.rect.y + 9.0, 12.0, 12.0),
                     6.0,
-                    [0.92, 0.36, 0.42, 0.90],
-                    [1.0, 1.0, 1.0, 0.3],
+                    [0.92, 0.34, 0.40, 0.94],
+                    [1.0, 1.0, 1.0, 0.35],
                 );
-                // Helpful terminal/app body hint
-                let body_hint = format!("{}  [ACTIVE ON WS {}]", win.app_id, snap.active_workspace);
-                canvas.draw_text_5x7(
-                    (win.rect.x + 16.0) as i32,
-                    (win.rect.y + 44.0) as i32,
-                    &body_hint,
-                    1,
-                    [180, 194, 224],
-                );
+            }
+
+            // Render real interactive application surface inside the window content rectangle
+            let content_rect = window_content_rect(win.rect, win.fullscreen);
+            if let Some(ref app) = win.app {
+                app.render(canvas, content_rect, &app_theme);
             }
         }
     }
@@ -910,7 +966,7 @@ pub fn composite_desktop_overlay(
         render_fallback_topbar_and_dock(canvas, snap, accent);
     }
 
-    // 4. Overlay layer-shell surfaces + built-in fallback interactive overlays
+    // 4. Overlay layer-shell surfaces + built-in interactive overlays (Launcher, Power Menu, etc.)
     let mut has_overlay_shm = false;
     for ls in &snap.layer_surfaces {
         if ls.plane == LayerPlane::Overlay {
@@ -929,7 +985,7 @@ pub fn composite_desktop_overlay(
     }
 
     if !has_overlay_shm {
-        render_fallback_overlays(canvas, snap, accent);
+        render_fallback_overlays(canvas, snap, accent, &app_theme);
     }
 
     // 5. Crisp software pointer cursor drawn last above every layer
@@ -1049,27 +1105,38 @@ fn render_fallback_topbar_and_dock(
     let dock = dock_rect(w, h);
     canvas.blend_rounded_glass_rect(dock, 16.0, bar_tint, snap.glass_rim);
 
-    let pad = 12.0;
-    let gap = 8.0;
-    let count = DOCK_ITEMS.len() as f32;
-    let slot_w = ((dock.width - pad * 2.0 - gap * (count - 1.0)) / count).max(28.0);
+    let focused_app_id = snap
+        .windows
+        .iter()
+        .find(|win| win.focused)
+        .map(|win| win.app_id.as_str());
+
     for (idx, (label, target)) in DOCK_ITEMS.iter().enumerate() {
-        let ix = dock.x + pad + (idx as f32) * (slot_w + gap);
-        let item_rect = Rect::new(ix, dock.y + 7.0, slot_w, 40.0);
+        let item_rect = dock_item_rect(w, h, idx);
         let active_item = (*target == "__launcher__" && snap.launcher_open)
-            || (*target == "__power__" && snap.power_menu_open);
+            || (*target == "__power__" && snap.power_menu_open)
+            || focused_app_id == Some(*target);
+        let has_running = snap.windows.iter().any(|win| win.app_id == *target);
         let item_tint = if active_item {
             [accent[0], accent[1], accent[2], 0.78]
         } else if *target == "__power__" {
             [0.78, 0.24, 0.30, 0.42]
+        } else if has_running {
+            [1.0, 1.0, 1.0, 0.22]
         } else {
             [1.0, 1.0, 1.0, 0.12]
         };
         canvas.blend_rounded_glass_rect(item_rect, 10.0, item_tint, [1.0, 1.0, 1.0, 0.24]);
         let lw = (label.len() as f32) * 6.0;
-        let tx = ix + ((slot_w - lw) * 0.5).max(2.0);
+        let tx = item_rect.x + ((item_rect.width - lw) * 0.5).max(2.0);
         let fg = if active_item { [16, 16, 24] } else { [240, 242, 250] };
         canvas.draw_text_5x7(tx as i32, (dock.y + 23.0) as i32, label, 1, fg);
+        if has_running {
+            canvas.fill_rect_alpha(
+                Rect::new(item_rect.x + item_rect.width * 0.5 - 6.0, item_rect.y + item_rect.height - 4.0, 12.0, 2.0),
+                [accent[0], accent[1], accent[2], 0.95],
+            );
+        }
     }
 }
 
@@ -1077,10 +1144,11 @@ fn render_fallback_overlays(
     canvas: &mut Xrgb8888Canvas<'_>,
     snap: &DesktopOverlaySnapshot,
     accent: [f32; 3],
+    app_theme: &AppTheme,
 ) {
     let w = canvas.width;
     let h = canvas.height;
-    let panel_tint = [0.06, 0.07, 0.12, 0.86];
+    let panel_tint = [0.06, 0.07, 0.12, 0.88];
 
     if snap.overview_open {
         canvas.fill_rect_alpha(Rect::new(0.0, 0.0, w as f32, h as f32), [0.02, 0.03, 0.06, 0.55]);
@@ -1097,39 +1165,11 @@ fn render_fallback_overlays(
 
     if snap.launcher_open {
         let lr = launcher_rect(w, h);
-        canvas.blend_rounded_glass_rect(lr, 18.0, panel_tint, [accent[0], accent[1], accent[2], 0.72]);
-        canvas.draw_text_5x7(
-            (lr.x + 20.0) as i32,
-            (lr.y + 18.0) as i32,
-            "FURRYTIES LAUNCHER",
-            2,
-            [244, 246, 255],
-        );
-        canvas.draw_text_5x7(
-            (lr.x + 20.0) as i32,
-            (lr.y + 42.0) as i32,
-            "PRESS SHORTCUT OR CLICK APP  (ESC TO CLOSE)",
-            1,
-            [176, 188, 218],
-        );
-        for (idx, (name, shortcut, _)) in LAUNCHER_ENTRIES.iter().enumerate() {
-            let rr = Rect::new(lr.x + 16.0, lr.y + 64.0 + (idx as f32) * 42.0, lr.width - 32.0, 36.0);
-            canvas.blend_rounded_glass_rect(rr, 9.0, [1.0, 1.0, 1.0, 0.08], [1.0, 1.0, 1.0, 0.16]);
-            canvas.draw_text_5x7(
-                (rr.x + 14.0) as i32,
-                (rr.y + 14.0) as i32,
-                name,
-                1,
-                [240, 244, 255],
-            );
-            let sw = (shortcut.len() as f32) * 6.0;
-            canvas.draw_text_5x7(
-                (rr.x + rr.width - sw - 14.0) as i32,
-                (rr.y + 14.0) as i32,
-                shortcut,
-                1,
-                snap.accent_rgb,
-            );
+        if let Some(ref launcher) = snap.launcher_app {
+            launcher.render(canvas, lr, app_theme);
+        } else {
+            let fallback = crate::apps::launcher::LauncherApp::new();
+            crate::apps::InteractiveApp::render(&fallback, canvas, lr, app_theme);
         }
     }
 
@@ -1170,18 +1210,12 @@ fn render_fallback_overlays(
 
     if snap.power_menu_open {
         let pr = power_menu_rect(w, h);
-        canvas.fill_rect_alpha(Rect::new(0.0, 0.0, w as f32, h as f32), [0.02, 0.02, 0.05, 0.50]);
-        canvas.blend_rounded_glass_rect(pr, 18.0, panel_tint, [0.95, 0.42, 0.48, 0.78]);
-        canvas.draw_text_5x7((pr.x + 20.0) as i32, (pr.y + 20.0) as i32, "SESSION POWER MENU", 2, [248, 242, 246]);
-        canvas.draw_text_5x7((pr.x + 20.0) as i32, (pr.y + 48.0) as i32, "SUPER+L LOCK  |  ESC CANCEL", 1, [196, 192, 212]);
-
-        let btn_w = ((pr.width - 48.0) / 3.0).max(60.0);
-        let btns = [("LOCK", [accent[0], accent[1], accent[2], 0.72]), ("REBOOT", [0.82, 0.52, 0.22, 0.65]), ("CANCEL", [1.0, 1.0, 1.0, 0.16])];
-        for (i, (lbl, col)) in btns.iter().enumerate() {
-            let br = Rect::new(pr.x + 16.0 + (i as f32) * (btn_w + 8.0), pr.y + 84.0, btn_w, 42.0);
-            canvas.blend_rounded_glass_rect(br, 10.0, *col, [1.0, 1.0, 1.0, 0.30]);
-            let lw = (lbl.len() as f32) * 6.0;
-            canvas.draw_text_5x7((br.x + (br.width - lw) * 0.5) as i32, (br.y + 17.0) as i32, lbl, 1, [246, 248, 255]);
+        canvas.fill_rect_alpha(Rect::new(0.0, 0.0, w as f32, h as f32), [0.02, 0.02, 0.05, 0.52]);
+        if let Some(ref pwr) = snap.power_app {
+            pwr.render(canvas, pr, app_theme);
+        } else {
+            let fallback = crate::apps::power::PowerMenuApp::new();
+            crate::apps::InteractiveApp::render(&fallback, canvas, pr, app_theme);
         }
     }
 
@@ -1201,9 +1235,26 @@ fn render_fallback_overlays(
     }
 }
 
-/// Embedded 5x7 uppercase ASCII bitmap font (each byte stores 5 pixels in bits 4..=0).
+/// Embedded full printable 5x7 ASCII bitmap font (uppercase, lowercase, digits, punctuation,
+/// and Swiss-French Latin-1 accented fallback glyphs; each byte stores 5 pixels in bits 4..=0).
 fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
-    match ch {
+    let norm = match ch {
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'É' | 'È' | 'Ê' | 'Ë' => 'E',
+        'à' | 'â' | 'ä' | 'ã' => 'a',
+        'À' | 'Â' | 'Ä' => 'A',
+        'ç' => 'c',
+        'Ç' => 'C',
+        'ù' | 'û' | 'ü' => 'u',
+        'Ù' | 'Û' | 'Ü' => 'U',
+        'ô' | 'ö' | 'õ' => 'o',
+        'Ô' | 'Ö' => 'O',
+        'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        '€' => 'E',
+        other => other,
+    };
+    match norm {
         'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
         'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
         'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
@@ -1230,6 +1281,32 @@ fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
         'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
         'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
         'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        'a' => [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F],
+        'b' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x1E],
+        'c' => [0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E],
+        'd' => [0x01, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0F],
+        'e' => [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E],
+        'f' => [0x06, 0x08, 0x1C, 0x08, 0x08, 0x08, 0x08],
+        'g' => [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+        'h' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11],
+        'i' => [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E],
+        'j' => [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C],
+        'k' => [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
+        'l' => [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'm' => [0x00, 0x00, 0x1A, 0x15, 0x15, 0x15, 0x15],
+        'n' => [0x00, 0x00, 0x1E, 0x11, 0x11, 0x11, 0x11],
+        'o' => [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E],
+        'p' => [0x00, 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10],
+        'q' => [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x01],
+        'r' => [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
+        's' => [0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E],
+        't' => [0x08, 0x08, 0x1E, 0x08, 0x08, 0x09, 0x06],
+        'u' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D],
+        'v' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'w' => [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A],
+        'x' => [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11],
+        'y' => [0x00, 0x11, 0x11, 0x0F, 0x01, 0x11, 0x0E],
+        'z' => [0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F],
         '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
         '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
         '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
@@ -1240,19 +1317,38 @@ fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
         '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
         '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
         '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '"' => [0x0A, 0x0A, 0x0A, 0x00, 0x00, 0x00, 0x00],
+        '#' => [0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A],
+        '$' => [0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04],
         '%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
+        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '*' => [0x00, 0x0A, 0x04, 0x1F, 0x04, 0x0A, 0x00],
         '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
         '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
         '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06],
         '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
-        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
+        ';' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x08],
+        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+        '>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
+        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        '@' => [0x0E, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0E],
         '[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
+        '\\' => [0x10, 0x08, 0x08, 0x04, 0x02, 0x02, 0x01],
         ']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
-        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+        '^' => [0x04, 0x0A, 0x11, 0x00, 0x00, 0x00, 0x00],
         '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+        '`' => [0x08, 0x04, 0x02, 0x00, 0x00, 0x00, 0x00],
+        '{' => [0x06, 0x04, 0x04, 0x08, 0x04, 0x04, 0x06],
+        '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        '}' => [0x0C, 0x04, 0x04, 0x02, 0x04, 0x04, 0x0C],
+        '~' => [0x00, 0x08, 0x15, 0x02, 0x00, 0x00, 0x00],
         _ => [0x00; 7],
     }
 }
@@ -1419,6 +1515,9 @@ mod tests {
                 glass_rim: [1.0, 1.0, 1.0, 0.22],
                 accent_rgb: [208, 188, 255],
                 corner_radius: 12.0,
+                dark_mode: true,
+                seed_hex: "#E8A2B8".into(),
+                active_wallpaper: furryties_theme::DEFAULT_WALLPAPER_PATH.into(),
                 windows: Vec::new(),
                 layer_surfaces: vec![OverlayLayerSurface {
                     id: 1,
@@ -1429,10 +1528,12 @@ mod tests {
                     buffer: Some(buf),
                 }],
                 launcher_open: false,
+                launcher_app: None,
                 control_center_open: false,
                 ai_drawer_open: false,
                 overview_open: false,
                 power_menu_open: false,
+                power_app: None,
                 clipboard_open: false,
                 calendar_open: false,
                 locked: false,
@@ -1480,6 +1581,9 @@ mod tests {
             glass_rim: [1.0, 1.0, 1.0, 0.22],
             accent_rgb: [208, 188, 255],
             corner_radius: 14.0,
+            dark_mode: true,
+            seed_hex: "#E8A2B8".into(),
+            active_wallpaper: furryties_theme::DEFAULT_WALLPAPER_PATH.into(),
             windows: vec![OverlayWindow {
                 id: 1,
                 app_id: "furryties-term".into(),
@@ -1490,13 +1594,16 @@ mod tests {
                 fullscreen: false,
                 opacity: 1.0,
                 buffer: None,
+                app: None,
             }],
             layer_surfaces: Vec::new(),
             launcher_open: false,
+            launcher_app: None,
             control_center_open: false,
             ai_drawer_open: false,
             overview_open: false,
             power_menu_open: false,
+            power_app: None,
             clipboard_open: false,
             calendar_open: false,
             locked: false,
