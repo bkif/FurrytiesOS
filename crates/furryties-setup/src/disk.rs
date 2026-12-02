@@ -211,10 +211,38 @@ pub fn parse_human_size_gib(raw: &str) -> Option<f64> {
     Some(val * mult)
 }
 
+/// Builds idempotent pre-partition teardown commands ensuring `/mnt`, swap devices,
+/// nested Btrfs subvolumes, mounted partitions on `target_disk`, and any stale LUKS mapper
+/// are cleanly unmounted/closed before `wipefs` and `sgdisk`.
+pub fn build_pre_partition_cleanup_commands(
+    target_disk: &str,
+    luks_mapper_name: &str,
+) -> Vec<String> {
+    vec![
+        "swapoff -a 2>/dev/null || true".into(),
+        "umount -R /mnt 2>/dev/null || umount -R -l /mnt 2>/dev/null || true".into(),
+        format!(
+            "for mp in $(lsblk -nr -o MOUNTPOINTS {disk} 2>/dev/null | awk 'NF && $1 != \"[SWAP]\"' | sort -ru); do \
+               umount -R \"$mp\" 2>/dev/null || umount -l \"$mp\" 2>/dev/null || true; \
+             done",
+            disk = target_disk
+        ),
+        format!(
+            "if [ -e /dev/mapper/{mapper} ]; then cryptsetup close {mapper} 2>/dev/null || true; fi",
+            mapper = luks_mapper_name
+        ),
+        format!(
+            "partprobe {disk} 2>/dev/null || true; udevadm settle --timeout=10 2>/dev/null || true",
+            disk = target_disk
+        ),
+    ]
+}
+
 /// Builds the full ordered GPT + optional LUKS2 + Btrfs subvolume + swap command plan.
 pub fn build_partition_plan_with_options(opts: &PartitionOptions, layout: &BtrfsLayout) -> Vec<String> {
     let paths = resolve_partition_paths(&opts.target_disk, opts.enable_luks2, &opts.luks_mapper_name);
-    let mut cmds = vec![
+    let mut cmds = build_pre_partition_cleanup_commands(&opts.target_disk, &opts.luks_mapper_name);
+    cmds.extend([
         format!("wipefs --all --force {}", opts.target_disk),
         format!("sgdisk --zap-all {}", opts.target_disk),
         format!(
@@ -227,9 +255,12 @@ pub fn build_partition_plan_with_options(opts: &PartitionOptions, layout: &Btrfs
             "sgdisk -n 2:0:0 -t 2:8300 -c 2:'FURRYTIES_ROOT' {}",
             opts.target_disk
         ),
-        format!("partprobe {} && udevadm settle --timeout=10", opts.target_disk),
+        format!(
+            "partprobe {} && udevadm settle --timeout=10",
+            opts.target_disk
+        ),
         format!("mkfs.fat -F32 -n {} {}", EFI_VOLUME_LABEL, paths.efi_part),
-    ];
+    ]);
 
     if opts.enable_luks2 {
         cmds.push(format!(

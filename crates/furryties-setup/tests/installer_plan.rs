@@ -338,3 +338,105 @@ fn mirrorlist_fallback_detection_and_target_provisioning() {
         "/mnt/etc/pacman.d/mirrorlist must be copied after pacstrap"
     );
 }
+
+#[test]
+fn pre_partition_teardown_network_dns_and_pacstrap_safeguards() {
+    use furryties_setup::disk::build_pre_partition_cleanup_commands;
+    use furryties_setup::install::{
+        ensure_network_and_dns_cmd, ensure_pacman_keyring_cmd, ensure_pacstrap_installed_cmd,
+    };
+
+    // 1. Verify pre-partition cleanup runs before wipefs/sgdisk and partprobe+udevadm settle runs
+    //    both after teardown and immediately after sgdisk before mkfs.fat (SATA and NVMe)
+    for disk in ["/dev/sda", "/dev/nvme0n1"] {
+        let cleanup = build_pre_partition_cleanup_commands(disk, "furryties_crypt");
+        assert!(cleanup.iter().any(|c| c.contains("swapoff -a")));
+        assert!(cleanup.iter().any(|c| c.contains("umount -R /mnt")));
+        assert!(cleanup
+            .iter()
+            .any(|c| c.contains(&format!("lsblk -nr -o MOUNTPOINTS {disk}"))));
+        assert!(cleanup
+            .iter()
+            .any(|c| c.contains("partprobe") && c.contains("udevadm settle")));
+
+        let mut cfg = InstallConfig::default();
+        cfg.target_disk = disk.into();
+        let plan = build_full_installation_plan(&cfg);
+
+        let umount_idx = plan
+            .partition_commands
+            .iter()
+            .position(|c| c.contains("umount -R /mnt"))
+            .expect("recursive /mnt unmount must run first");
+        let wipefs_idx = plan
+            .partition_commands
+            .iter()
+            .position(|c| c.contains("wipefs"))
+            .expect("wipefs must exist");
+        let sgdisk_root_idx = plan
+            .partition_commands
+            .iter()
+            .position(|c| c.contains("FURRYTIES_ROOT") && c.contains("sgdisk"))
+            .expect("sgdisk root partition step must exist");
+        let post_sgdisk_settle_idx = plan
+            .partition_commands
+            .iter()
+            .enumerate()
+            .find(|(i, c)| *i > sgdisk_root_idx && c.contains("partprobe") && c.contains("udevadm settle"))
+            .map(|(i, _)| i)
+            .expect("partprobe + udevadm settle must run after sgdisk");
+        let mkfs_fat_idx = plan
+            .partition_commands
+            .iter()
+            .position(|c| c.contains("mkfs.fat"))
+            .expect("mkfs.fat must exist");
+
+        assert!(umount_idx < wipefs_idx, "cleanup must run before wipefs");
+        assert!(
+            post_sgdisk_settle_idx < mkfs_fat_idx,
+            "partprobe + udevadm settle must run before mkfs.fat"
+        );
+    }
+
+    // 2. Verify network/DNS gate, trustdb keyring check, and pacstrap arch-install-scripts self-check ordering
+    let net_cmd = ensure_network_and_dns_cmd();
+    assert!(net_cmd.contains("NetworkManager"));
+    assert!(net_cmd.contains("getent hosts geo.mirror.pkgbuild.com"));
+    assert!(net_cmd.contains("1.1.1.1") && net_cmd.contains("9.9.9.9"));
+
+    let keyring_cmd = ensure_pacman_keyring_cmd();
+    assert!(keyring_cmd.contains("/etc/pacman.d/gnupg/trustdb.gpg"));
+    assert!(keyring_cmd.contains("pacman-key --init"));
+
+    let pacstrap_guard = ensure_pacstrap_installed_cmd();
+    assert!(pacstrap_guard.contains("command -v pacstrap"));
+    assert!(pacstrap_guard.contains("arch-install-scripts"));
+
+    let cfg = InstallConfig::default();
+    let plan = build_full_installation_plan(&cfg);
+    let exec = DryRunInstallExecutor::default();
+    let logs = execute_installation_plan(&plan, &exec).expect("full safeguard dry-run");
+
+    let net_idx = logs
+        .iter()
+        .position(|l| l.phase == InstallPhase::Pacstrap && l.description.contains("getent hosts geo.mirror.pkgbuild.com"))
+        .expect("network/DNS gate must run in Pacstrap phase");
+    let sync_idx = logs
+        .iter()
+        .position(|l| l.phase == InstallPhase::Pacstrap && l.description.contains("pacman -Sy --noconfirm"))
+        .expect("pacman -Sy must run in Pacstrap phase");
+    let pacstrap_check_idx = logs
+        .iter()
+        .position(|l| l.phase == InstallPhase::Pacstrap && l.description.contains("arch-install-scripts"))
+        .expect("arch-install-scripts check must run in Pacstrap phase");
+    let pacstrap_run_idx = logs
+        .iter()
+        .position(|l| l.phase == InstallPhase::Pacstrap && l.description.contains("pacstrap -K /mnt"))
+        .expect("pacstrap -K /mnt must run in Pacstrap phase");
+
+    assert!(net_idx < sync_idx, "network/DNS readiness gate must run before pacman -Sy");
+    assert!(
+        sync_idx < pacstrap_check_idx && pacstrap_check_idx < pacstrap_run_idx,
+        "pacstrap availability check must run after pacman -Sy and before pacstrap -K /mnt"
+    );
+}

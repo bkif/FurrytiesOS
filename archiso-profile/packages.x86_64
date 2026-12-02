@@ -4,6 +4,7 @@ linux-firmware
 mkinitcpio-archiso
 syslinux
 squashfs-tools
+arch-install-scripts
 btrfs-progs
 cryptsetup
 dosfstools

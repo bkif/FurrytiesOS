@@ -190,10 +190,8 @@ pub fn resolve_daemon_socket_path() -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    for candidate in daemon_socket_candidates() {
-        if candidate.exists() {
-            return candidate;
-        }
+    if let Some(candidate) = resolve_first_existing_socket(&daemon_socket_candidates()) {
+        return candidate;
     }
     if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
         if !runtime_dir.is_empty() {
@@ -215,10 +213,8 @@ pub fn resolve_compositor_socket_path() -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    for candidate in compositor_socket_candidates() {
-        if candidate.exists() {
-            return candidate;
-        }
+    if let Some(candidate) = resolve_first_existing_socket(&compositor_socket_candidates()) {
+        return candidate;
     }
     if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
         if !runtime_dir.is_empty() {
@@ -226,6 +222,11 @@ pub fn resolve_compositor_socket_path() -> PathBuf {
         }
     }
     PathBuf::from("/tmp").join(COMPOSITOR_SOCKET_NAME)
+}
+
+/// Returns the first existing socket path from `candidates`, if any.
+pub fn resolve_first_existing_socket(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|p| p.exists()).cloned()
 }
 
 #[cfg(test)]
@@ -242,5 +243,28 @@ mod socket_resolution_tests {
         let comp_paths = compositor_socket_candidates();
         assert!(comp_paths.contains(&PathBuf::from("/run/user/1000/furryties.sock")));
         assert!(comp_paths.contains(&PathBuf::from(SYSTEM_COMPOSITOR_RUNTIME_SOCKET)));
+    }
+
+    #[test]
+    fn root_without_xdg_runtime_dir_resolves_first_existing_candidate_socket() {
+        let dir = std::env::temp_dir().join(format!(
+            "furryties-ipc-sock-probe-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing_primary = dir.join("missing-furrytiesd.sock");
+        let user_1000_fallback = dir.join("user-1000-furrytiesd.sock");
+        std::fs::write(&user_1000_fallback, b"").unwrap();
+
+        let resolved = resolve_first_existing_socket(&[
+            missing_primary,
+            user_1000_fallback.clone(),
+            dir.join("system-furrytiesd.sock"),
+        ]);
+        assert_eq!(resolved.as_deref(), Some(user_1000_fallback.as_path()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -467,12 +467,40 @@ pub fn ensure_mirrorlist_cmd(mirrorlist_path: &str) -> String {
     )
 }
 
-/// Generates a POSIX shell command initializing the pacman keyring if `/etc/pacman.d/gnupg`
-/// is missing or does not yet contain `pubring.gpg`.
+/// Generates a POSIX shell command ensuring `NetworkManager` is started and DNS resolution
+/// for `geo.mirror.pkgbuild.com` succeeds (waiting up to 20s, writing fallback DNS servers
+/// `1.1.1.1` / `9.9.9.9` if `/etc/resolv.conf` lacks an active nameserver).
+pub fn ensure_network_and_dns_cmd() -> &'static str {
+    "systemctl is-active --quiet NetworkManager || systemctl start NetworkManager || true; \
+     _dns_ok=0; \
+     for _i in $(seq 1 20); do \
+       if getent hosts geo.mirror.pkgbuild.com >/dev/null 2>&1; then _dns_ok=1; break; fi; \
+       if [ \"$_i\" -eq 5 ] && ! grep -Eq '^[[:space:]]*nameserver[[:space:]]+' /etc/resolv.conf 2>/dev/null; then \
+         printf 'nameserver 1.1.1.1\\nnameserver 9.9.9.9\\n' > /etc/resolv.conf; \
+       fi; \
+       sleep 1; \
+     done; \
+     if [ \"$_dns_ok\" -ne 1 ]; then \
+       printf 'nameserver 1.1.1.1\\nnameserver 9.9.9.9\\n' > /etc/resolv.conf; \
+       getent hosts geo.mirror.pkgbuild.com >/dev/null 2>&1 || { \
+         echo 'ERROR: Network/DNS unavailable — cannot resolve geo.mirror.pkgbuild.com. Check VM network adapter or NetworkManager.' >&2; \
+         exit 1; \
+       }; \
+     fi"
+}
+
+/// Generates a POSIX shell command initializing the pacman keyring if `/etc/pacman.d/gnupg/trustdb.gpg`
+/// or `pubring.gpg` is missing.
 pub fn ensure_pacman_keyring_cmd() -> &'static str {
-    "if [ ! -d /etc/pacman.d/gnupg ] || [ ! -f /etc/pacman.d/gnupg/pubring.gpg ]; then \
+    "if [ ! -f /etc/pacman.d/gnupg/trustdb.gpg ] || [ ! -f /etc/pacman.d/gnupg/pubring.gpg ]; then \
        pacman-key --init && pacman-key --populate archlinux; \
      fi"
+}
+
+/// Generates a POSIX shell command guaranteeing `pacstrap` (`arch-install-scripts`) is installed
+/// before attempting to bootstrap `/mnt`.
+pub fn ensure_pacstrap_installed_cmd() -> &'static str {
+    "command -v pacstrap >/dev/null 2>&1 || pacman -S --noconfirm arch-install-scripts"
 }
 
 /// Generates a POSIX shell command copying the active live `/etc/pacman.d/mirrorlist`
@@ -734,7 +762,15 @@ pub fn execute_installation_plan(
         });
     }
 
-    // Phase 2: Ensure active Arch Linux mirrors, keyring, and [multilib] before pacman -Sy & pacstrap
+    // Phase 2: Ensure Network/DNS, active Arch mirrors, GPG keyring, [multilib], and pacstrap
+    let net_cmd = ensure_network_and_dns_cmd();
+    executor.run_shell(net_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::Pacstrap,
+        description: net_cmd.into(),
+        dry_run,
+    });
+
     let mirrorlist_cmd = ensure_mirrorlist_cmd("/etc/pacman.d/mirrorlist");
     executor.run_shell(&mirrorlist_cmd)?;
     logs.push(InstallStepLog {
@@ -756,6 +792,14 @@ pub fn execute_installation_plan(
     logs.push(InstallStepLog {
         phase: InstallPhase::Pacstrap,
         description: live_multilib_cmd,
+        dry_run,
+    });
+
+    let ensure_pacstrap_cmd = ensure_pacstrap_installed_cmd();
+    executor.run_shell(ensure_pacstrap_cmd)?;
+    logs.push(InstallStepLog {
+        phase: InstallPhase::Pacstrap,
+        description: ensure_pacstrap_cmd.into(),
         dry_run,
     });
 
@@ -900,7 +944,7 @@ pub fn execute_installation_plan(
     });
 
     let unmount_cmd =
-        "sync && (swapoff /mnt/swap/swapfile 2>/dev/null || true) && umount -R /mnt || true";
+        "sync && (swapoff /mnt/swap/swapfile 2>/dev/null || true) && (umount -R /mnt 2>/dev/null || umount -R -l /mnt 2>/dev/null || true)";
     executor.run_shell(unmount_cmd)?;
     logs.push(InstallStepLog {
         phase: InstallPhase::ChrootFinalize,
