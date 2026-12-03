@@ -5,6 +5,7 @@ import {
   FURRYTIES_CRATES,
   VIRTUAL_FILES,
 } from '../data/furrytiesData';
+import { LiveWallpaperCanvas } from './LiveWallpaperCanvas';
 import type { MatugenPalette, VirtualFileEntry, WallpaperItem } from '../types/os';
 
 interface FilesAppProps {
@@ -24,10 +25,13 @@ export const FilesApp: React.FC<FilesAppProps> = ({
   const [selectedFile, setSelectedFile] = useState<VirtualFileEntry>(VIRTUAL_FILES[0]);
   const [failedVideoUrl, setFailedVideoUrl] = useState<string | null>(null);
 
+  const isWallpaperFile = (f: VirtualFileEntry) =>
+    f.kind === 'image' || f.kind === 'video' || f.kind === 'live-canvas';
+
   const filteredFiles =
     section === 'wallpapers'
-      ? VIRTUAL_FILES.filter((f) => f.kind === 'image' || f.kind === 'video')
-      : VIRTUAL_FILES.filter((f) => f.kind !== 'image' && f.kind !== 'video');
+      ? VIRTUAL_FILES.filter(isWallpaperFile)
+      : VIRTUAL_FILES.filter((f) => !isWallpaperFile(f));
 
   const previewWallpaper = selectedFile.wallpaperId
     ? BUNDLED_WALLPAPERS.find((w) => w.id === selectedFile.wallpaperId)
@@ -51,8 +55,15 @@ export const FilesApp: React.FC<FilesAppProps> = ({
               type="button"
               onClick={() => {
                 setSection(id);
-                if (id === 'wallpapers') setSelectedFile(VIRTUAL_FILES[0]);
-                if (id === 'boot-config') setSelectedFile(VIRTUAL_FILES[4]);
+                if (id === 'wallpapers') {
+                  const firstWp = VIRTUAL_FILES.find(isWallpaperFile) ?? VIRTUAL_FILES[0];
+                  setSelectedFile(firstWp);
+                }
+                if (id === 'boot-config') {
+                  const firstCfg =
+                    VIRTUAL_FILES.find((f) => !isWallpaperFile(f)) ?? VIRTUAL_FILES[0];
+                  setSelectedFile(firstCfg);
+                }
               }}
               className={`px-3 py-2.5 rounded-lg text-left text-xs font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0 ${
                 active
@@ -179,6 +190,14 @@ export const FilesApp: React.FC<FilesAppProps> = ({
                       onError={() => setFailedVideoUrl(previewWallpaper.assetUrl)}
                       className="w-full h-full object-cover"
                     />
+                  ) : previewWallpaper.kind === 'live-canvas' &&
+                    previewWallpaper.animationPreset ? (
+                    <LiveWallpaperCanvas
+                      key={previewWallpaper.id}
+                      imageUrl={previewWallpaper.assetUrl}
+                      title={previewWallpaper.title}
+                      preset={previewWallpaper.animationPreset}
+                    />
                   ) : (
                     <img
                       src={previewWallpaper.posterUrl ?? previewWallpaper.assetUrl}
@@ -187,12 +206,13 @@ export const FilesApp: React.FC<FilesAppProps> = ({
                       className="w-full h-full object-cover"
                     />
                   )}
-                  {previewWallpaper.kind === 'video' && (
+                  {(previewWallpaper.kind === 'video' ||
+                    previewWallpaper.kind === 'live-canvas') && (
                     <span
                       className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded text-[10px] font-mono font-semibold tracking-wider text-slate-950"
                       style={{ backgroundColor: palette.primary }}
                     >
-                      LIVE VIDEO
+                      {previewWallpaper.kind === 'video' ? 'LIVE VIDEO' : 'LIVE ART'}
                     </span>
                   )}
                 </div>

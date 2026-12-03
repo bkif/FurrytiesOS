@@ -4,10 +4,13 @@ export type PerformanceProfile = 'gaming' | 'dev-ai' | 'silent';
 
 export type GraphicsBackendMode = 'hardware-drm' | 'vm-llvmpipe';
 
+export type LiveAnimationPreset = 'sakura' | 'aurora' | 'fireflies' | 'cosmos' | 'rain';
+
 export interface WallpaperItem {
   id: string;
   filename: string;
-  kind: 'video' | 'image';
+  kind: 'video' | 'live-canvas' | 'image';
+  animationPreset?: LiveAnimationPreset;
   title: string;
   subtitle: string;
   systemPath: string;
@@ -63,7 +66,7 @@ export interface VirtualFileEntry {
   path: string;
   name: string;
   dir: string;
-  kind: 'video' | 'image' | 'config' | 'script' | 'crate';
+  kind: 'video' | 'live-canvas' | 'image' | 'config' | 'script' | 'crate';
   size: string;
   summary: string;
   wallpaperId?: string;

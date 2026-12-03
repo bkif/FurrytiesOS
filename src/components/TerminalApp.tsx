@@ -52,7 +52,7 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
     {
       id: 2,
       kind: 'out',
-      text: 'Type "help" or try "furryties-ctl status", "furryties-ctl wallpaper 01", "fastfetch".',
+      text: 'Type "help" or try "furryties-ctl wallpaper sakura", "furryties-ctl wallpaper aurora", "fastfetch".',
     },
   ]);
 
@@ -95,8 +95,8 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
         { kind: 'out', text: '  furryties-ctl status                  Inspect daemon, GPU & IPC state' },
         { kind: 'out', text: '  furryties-ctl info                    Show OS & bootloader summary' },
         { kind: 'out', text: '  furryties-ctl mode <gaming|dev-ai|silent>' },
-        { kind: 'out', text: '  furryties-ctl wallpaper set <default.mp4|default.jpg|01|02>' },
-        { kind: 'out', text: '  furryties-ctl wallpaper <pause|resume> Control live video wallpaper' },
+        { kind: 'out', text: '  furryties-ctl wallpaper set <03|default.mp4|sakura|aurora|redpanda|lynx|cafe>' },
+        { kind: 'out', text: '  furryties-ctl wallpaper <pause|resume> Control live animated wallpaper' },
         { kind: 'out', text: '  furryties-ctl theme --seed <#RRGGBB>  Override Matugen HCT accent' },
         { kind: 'out', text: '  furryties-ctl notify <title> <body>   Send desktop notification' },
         { kind: 'out', text: '  furryties-ctl workspaces              List active Wayland workspaces' },
@@ -163,29 +163,40 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
         const subAction = parts[2] ?? '';
         if (subAction === 'pause') {
           onSetVideoPaused(true);
-          out.push({ kind: 'accent', text: 'Live video wallpaper paused.' });
+          out.push({ kind: 'accent', text: 'Live wallpaper animation paused.' });
         } else if (subAction === 'resume') {
           onSetVideoPaused(false);
-          out.push({ kind: 'accent', text: 'Live video wallpaper resumed.' });
+          out.push({ kind: 'accent', text: 'Live wallpaper animation resumed.' });
         } else {
-          const arg = subAction === 'set' ? (parts[3] ?? '') : subAction;
-          const found = BUNDLED_WALLPAPERS.find(
-            (w) =>
-              w.id === arg ||
-              w.id.endsWith(arg) ||
-              w.filename === arg ||
-              w.systemPath === arg
-          );
+          const arg = (subAction === 'set' ? (parts[3] ?? '') : subAction).toLowerCase();
+          const found = arg
+            ? BUNDLED_WALLPAPERS.find(
+                (w) =>
+                  w.id.toLowerCase() === arg ||
+                  w.id.toLowerCase().endsWith(arg) ||
+                  w.id.toLowerCase().includes(arg) ||
+                  w.filename.toLowerCase() === arg ||
+                  w.systemPath.toLowerCase() === arg ||
+                  (w.animationPreset && w.animationPreset.toLowerCase() === arg)
+              )
+            : undefined;
           if (found) {
             onSelectWallpaper(found);
+            const kindLabel =
+              found.kind === 'video'
+                ? 'live video'
+                : found.kind === 'live-canvas'
+                  ? 'live furry canvas'
+                  : 'static';
+            const isLive = found.kind === 'video' || found.kind === 'live-canvas';
             out.push({
               kind: 'accent',
-              text: `Applied ${found.kind === 'video' ? 'live video' : 'static'} wallpaper ${found.systemPath} (${videoPaused && found.kind === 'video' ? 'paused' : 'active'}).`,
+              text: `Applied ${kindLabel} wallpaper ${found.systemPath} (${videoPaused && isLive ? 'paused' : 'active'}).`,
             });
           } else {
             out.push({
               kind: 'out',
-              text: 'Usage: furryties-ctl wallpaper <set <default.mp4|default.jpg|01|02> | pause | resume>',
+              text: 'Usage: furryties-ctl wallpaper <set <furryties-03.mp4|default.mp4|sakura|aurora|redpanda|lynx|cafe|01|02> | pause | resume>',
             });
           }
         }

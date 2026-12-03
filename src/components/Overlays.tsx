@@ -349,7 +349,7 @@ const BOOT_STEPS = [
   '[  OK  ] Started FurrytiesOS System Telemetry & IPC Daemon (furrytiesd.service)',
   '[  OK  ] Getty tty1 passwordless autologin authenticated user "furryties"',
   '[  OK  ] Verified graphics backend & VM llvmpipe software-GL fallback guard',
-  '[  OK  ] Started furryties-compositor + furryties-shell with default.mp4 live video & Matugen HCT',
+  '[  OK  ] Started furryties-compositor + furryties-shell with furryties-03.mp4 live video & Matugen HCT',
 ];
 
 export const BootOverlay: React.FC<BootOverlayProps> = ({ open, graphicsMode, onClose }) => {

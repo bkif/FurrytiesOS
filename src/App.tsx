@@ -8,6 +8,7 @@ import { SettingsApp } from './components/SettingsApp';
 import { TerminalApp } from './components/TerminalApp';
 import { MonitorApp } from './components/MonitorApp';
 import { FilesApp } from './components/FilesApp';
+import { LiveWallpaperCanvas } from './components/LiveWallpaperCanvas';
 import {
   BootOverlay,
   ControlCenter,
@@ -330,6 +331,16 @@ export function App() {
               }}
               className="w-full h-full object-cover object-center transition-opacity duration-500"
             />
+          ) : activeWallpaper.kind === 'live-canvas' && activeWallpaper.animationPreset ? (
+            <LiveWallpaperCanvas
+              key={activeWallpaper.id}
+              imageUrl={activeWallpaper.assetUrl}
+              title={activeWallpaper.title}
+              preset={activeWallpaper.animationPreset}
+              paused={effectiveVideoPaused}
+              interactive
+              onError={() => setWallpaperFailed(true)}
+            />
           ) : (
             <img
               src={
@@ -437,9 +448,13 @@ export function App() {
                       const next = !prev;
                       pushNotification(
                         next ? 'Live Wallpaper Paused' : 'Live Wallpaper Resumed',
-                        next
-                          ? 'furryties-compositor halted ffmpeg frame decode'
-                          : 'furryties-compositor resumed looping RGBA stream'
+                        activeWallpaper.kind === 'live-canvas'
+                          ? next
+                            ? 'Live furry canvas animation paused'
+                            : 'Live furry canvas animation resumed (60fps)'
+                          : next
+                            ? 'furryties-compositor halted ffmpeg frame decode'
+                            : 'furryties-compositor resumed looping RGBA stream'
                       );
                       return next;
                     });

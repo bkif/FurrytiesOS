@@ -25,6 +25,7 @@ interface SettingsAppProps {
 }
 
 type SettingsTab = 'wallpapers' | 'glass' | 'boot';
+type WallpaperFilter = 'all' | 'video' | 'live-canvas' | 'image';
 
 export const SettingsApp: React.FC<SettingsAppProps> = ({
   activeWallpaper,
@@ -41,6 +42,18 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
   onSetGraphicsMode,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('wallpapers');
+  const [wpFilter, setWpFilter] = useState<WallpaperFilter>('all');
+
+  const visibleWallpapers =
+    wpFilter === 'all'
+      ? BUNDLED_WALLPAPERS
+      : BUNDLED_WALLPAPERS.filter((w) => w.kind === wpFilter);
+
+  const liveVideoCount = BUNDLED_WALLPAPERS.filter((w) => w.kind === 'video').length;
+  const liveCanvasCount = BUNDLED_WALLPAPERS.filter((w) => w.kind === 'live-canvas').length;
+  const staticCount = BUNDLED_WALLPAPERS.filter((w) => w.kind === 'image').length;
+  const isLiveActive =
+    activeWallpaper.kind === 'video' || activeWallpaper.kind === 'live-canvas';
 
   const navItems: Array<{
     id: SettingsTab;
@@ -107,8 +120,40 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-              {BUNDLED_WALLPAPERS.map((wp) => {
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-white/8">
+                {(
+                  [
+                    { id: 'all', label: `All (${BUNDLED_WALLPAPERS.length})` },
+                    { id: 'video', label: `Live Video (${liveVideoCount})` },
+                    { id: 'live-canvas', label: `Live Furry (${liveCanvasCount})` },
+                    { id: 'image', label: `Static (${staticCount})` },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setWpFilter(item.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      wpFilter === item.id
+                        ? 'text-slate-950 font-semibold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                    style={
+                      wpFilter === item.id ? { backgroundColor: palette.primary } : undefined
+                    }
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-xs text-slate-400">
+                {liveVideoCount + liveCanvasCount} animated live wallpapers ready
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {visibleWallpapers.map((wp) => {
                 const isSelected = wp.id === activeWallpaper.id;
                 const thumbSrc = wp.posterUrl ?? wp.assetUrl;
                 return (
@@ -129,13 +174,13 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                      {wp.kind === 'video' && (
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                      {(wp.kind === 'video' || wp.kind === 'live-canvas') && (
                         <span
                           className="absolute top-2 left-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold tracking-wider text-slate-950"
                           style={{ backgroundColor: palette.primary }}
                         >
-                          LIVE
+                          {wp.kind === 'video' ? 'LIVE VIDEO' : 'LIVE ART'}
                         </span>
                       )}
                       {isSelected && (
@@ -164,12 +209,18 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
               })}
             </div>
 
-            {activeWallpaper.kind === 'video' && (
+            {isLiveActive && (
               <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <div className="text-sm font-medium text-white">Live Video Wallpaper Playback</div>
+                  <div className="text-sm font-medium text-white">
+                    {activeWallpaper.kind === 'live-canvas'
+                      ? 'Live Furry Canvas Animation'
+                      : 'Live Video Wallpaper Playback'}
+                  </div>
                   <div className="text-xs text-slate-400">
-                    Managed ffmpeg loop ({graphicsMode === 'vm-llvmpipe' ? '1280×720 @ 24fps VM cap' : '1920×1080 @ 30fps GPU'}). Auto-pauses when maximized or locked.
+                    {activeWallpaper.kind === 'live-canvas'
+                      ? 'Real-time 60fps atmospheric particle & parallax engine. Honors reduced motion and lockscreen pause.'
+                      : `Managed ffmpeg loop (${graphicsMode === 'vm-llvmpipe' ? '1280×720 @ 24fps VM cap' : '1920×1080 @ 30fps GPU'}). Auto-pauses when locked.`}
                   </div>
                 </div>
                 <button
@@ -179,7 +230,7 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
                   style={{ backgroundColor: palette.primary }}
                 >
                   {videoPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                  <span>{videoPaused ? 'Resume Loop' : 'Pause Loop'}</span>
+                  <span>{videoPaused ? 'Resume Animation' : 'Pause Animation'}</span>
                 </button>
               </div>
             )}
@@ -221,7 +272,7 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                {['#6FA3DC', '#45C4B0', '#E0A152', '#C47CE0', '#E07A7A'].map((hex) => (
+                {['#E8A2B8', '#6FA3DC', '#45C4B0', '#E0A152', '#C792EA', '#E07A7A'].map((hex) => (
                   <button
                     key={hex}
                     type="button"
