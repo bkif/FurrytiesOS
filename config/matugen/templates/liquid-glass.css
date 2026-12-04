@@ -1,0 +1,63 @@
+/* FurrytiesOS Matugen Liquid Glass Shell Stylesheet (auto-generated) */
+:root {
+  --furryties-primary: {{colors.primary.default.hex}};
+  --furryties-secondary: {{colors.secondary.default.hex}};
+  --furryties-tertiary: {{colors.tertiary.default.hex}};
+  --furryties-surface: {{colors.surface.default.hex}};
+  --furryties-on-surface: {{colors.on_surface.default.hex}};
+  --furryties-on-surface-variant: {{colors.on_surface_variant.default.hex}};
+
+  /* Layered Liquid Glass tokens (~22% translucent tinted fill + specular rim) */
+  --furryties-glass-fill: rgba({{colors.surface_container.default.red}}, {{colors.surface_container.default.green}}, {{colors.surface_container.default.blue}}, 0.24);
+  --furryties-glass-fill-hover: rgba({{colors.surface_container_high.default.red}}, {{colors.surface_container_high.default.green}}, {{colors.surface_container_high.default.blue}}, 0.34);
+  --furryties-glass-fill-active: rgba({{colors.primary.default.red}}, {{colors.primary.default.green}}, {{colors.primary.default.blue}}, 0.28);
+  --furryties-glass-rim-top: rgba(255, 255, 255, 0.28);
+  --furryties-glass-rim-edge: rgba(255, 255, 255, 0.08);
+  --furryties-glass-inner-glow: rgba({{colors.primary.default.red}}, {{colors.primary.default.green}}, {{colors.primary.default.blue}}, 0.14);
+  --furryties-glass-shadow: rgba(5, 8, 16, 0.42);
+  --furryties-glass-blur: 22px;
+  --furryties-glass-radius: 20px;
+}
+
+.furryties-glass-panel,
+.furryties-topbar,
+.furryties-dock,
+.furryties-popover {
+  background:
+    linear-gradient(
+      165deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.03) 36%,
+      rgba(255, 255, 255, 0.0) 100%
+    ),
+    var(--furryties-glass-fill);
+  backdrop-filter: blur(var(--furryties-glass-blur)) saturate(1.35) contrast(1.05);
+  border: 1px solid var(--furryties-glass-rim-edge);
+  border-top-color: var(--furryties-glass-rim-top);
+  border-left-color: rgba(255, 255, 255, 0.18);
+  border-radius: var(--furryties-glass-radius);
+  box-shadow:
+    0 20px 48px var(--furryties-glass-shadow),
+    inset 0 1px 0 var(--furryties-glass-rim-top),
+    inset 0 0 24px var(--furryties-glass-inner-glow);
+  color: var(--furryties-on-surface);
+  transition: background 180ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.furryties-glass-interactive:hover {
+  background:
+    linear-gradient(165deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.04) 45%, transparent 100%),
+    var(--furryties-glass-fill-hover);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.furryties-glass-interactive:active {
+  background: var(--furryties-glass-fill-active);
+}
+
+.furryties-glass-interactive:focus-visible {
+  outline: 2px solid var(--furryties-primary);
+  outline-offset: 2px;
+}

@@ -158,7 +158,12 @@ async fn main() -> Result<()> {
                         }
                         ShellEffect::SpawnProcess(argv) => {
                             if let Some((bin, args)) = argv.split_first() {
-                                let _ = tokio::process::Command::new(bin).args(args).spawn();
+                                let mut cmd = tokio::process::Command::new(bin);
+                                cmd.args(args);
+                                configure_child_gui_env(&mut cmd);
+                                if let Err(err) = cmd.spawn() {
+                                    warn!(binary = %bin, error = %err, "failed to spawn desktop application");
+                                }
                             }
                         }
                         ShellEffect::CopyToClipboard(text) => {
@@ -172,3 +177,56 @@ async fn main() -> Result<()> {
 
     Ok(())
 }
+
+/// Ensures every GUI application spawned from `furryties-shell` (Dock, Launcher, Quick Actions)
+/// inherits valid Wayland, XWayland, D-Bus, and toolkit environment variables.
+fn configure_child_gui_env(cmd: &mut tokio::process::Command) {
+    let wayland_display =
+        std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".to_string());
+    let x11_display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+    let runtime_dir =
+        std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".to_string());
+    let current_desktop =
+        std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "Furryties".to_string());
+    let session_desktop =
+        std::env::var("XDG_SESSION_DESKTOP").unwrap_or_else(|_| "furryties".to_string());
+
+    cmd.env("WAYLAND_DISPLAY", wayland_display)
+        .env("DISPLAY", x11_display)
+        .env("XDG_RUNTIME_DIR", &runtime_dir)
+        .env("XDG_SESSION_TYPE", "wayland")
+        .env("XDG_CURRENT_DESKTOP", current_desktop)
+        .env("XDG_SESSION_DESKTOP", session_desktop)
+        .env("MOZ_ENABLE_WAYLAND", "1")
+        .env("GDK_BACKEND", "wayland,x11,*")
+        .env("QT_QPA_PLATFORM", "wayland;xcb")
+        .env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
+        .env("SDL_VIDEODRIVER", "wayland")
+        .env("CLUTTER_BACKEND", "wayland")
+        .env("ELECTRON_OZONE_PLATFORM_HINT", "auto");
+
+    if let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+        if !bus.is_empty() {
+            cmd.env("DBUS_SESSION_BUS_ADDRESS", bus);
+        }
+    } else {
+        let candidate_bus = format!("{runtime_dir}/bus");
+        if std::path::Path::new(&candidate_bus).exists() {
+            cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={candidate_bus}"));
+        }
+    }
+
+    for vm_key in [
+        "LIBGL_ALWAYS_SOFTWARE",
+        "WLR_NO_HARDWARE_CURSORS",
+        "WLR_RENDERER_ALLOW_SOFTWARE",
+        "GALLIUM_DRIVER",
+    ] {
+        if let Ok(val) = std::env::var(vm_key) {
+            if !val.is_empty() {
+                cmd.env(vm_key, val);
+            }
+        }
+    }
+}
+

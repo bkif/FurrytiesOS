@@ -118,6 +118,8 @@ async fn main() -> Result<()> {
         );
     }
 
+    sync_activation_environment();
+
     let mut evdev_poller = EvdevPoller::open_all();
     info!(
         evdev_devices = evdev_poller.device_count(),
@@ -315,19 +317,124 @@ async fn main() -> Result<()> {
     ipc_res
 }
 
-/// Spawns a desktop application detached from the compositor event loop with
-/// `WAYLAND_DISPLAY` and `DISPLAY` environment variables populated.
-fn spawn_compositor_app(binary: &str) {
+/// Resolves canonical Wayland / XWayland / toolkit / D-Bus environment pairs
+/// without panicking if parent variables are absent.
+fn resolved_gui_env() -> Vec<(&'static str, String)> {
     let wayland_display =
         std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".to_string());
     let x11_display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| {
+        #[cfg(target_os = "linux")]
+        {
+            format!("/run/user/{}", unsafe { libc::geteuid() })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            "/run/user/1000".to_string()
+        }
+    });
+    let current_desktop =
+        std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "Furryties".to_string());
+    let session_desktop =
+        std::env::var("XDG_SESSION_DESKTOP").unwrap_or_else(|_| "furryties".to_string());
+    let path_val = std::env::var("PATH")
+        .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/bin:/bin".to_string());
+
+    let mut pairs = vec![
+        ("WAYLAND_DISPLAY", wayland_display),
+        ("DISPLAY", x11_display),
+        ("XDG_RUNTIME_DIR", runtime_dir.clone()),
+        ("XDG_SESSION_TYPE", "wayland".to_string()),
+        ("XDG_CURRENT_DESKTOP", current_desktop),
+        ("XDG_SESSION_DESKTOP", session_desktop),
+        ("MOZ_ENABLE_WAYLAND", "1".to_string()),
+        ("GDK_BACKEND", "wayland,x11,*".to_string()),
+        ("QT_QPA_PLATFORM", "wayland;xcb".to_string()),
+        ("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1".to_string()),
+        ("SDL_VIDEODRIVER", "wayland".to_string()),
+        ("CLUTTER_BACKEND", "wayland".to_string()),
+        ("ELECTRON_OZONE_PLATFORM_HINT", "auto".to_string()),
+        ("PATH", path_val),
+    ];
+
+    if let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+        if !bus.is_empty() {
+            pairs.push(("DBUS_SESSION_BUS_ADDRESS", bus));
+        }
+    } else {
+        let candidate_bus = format!("{runtime_dir}/bus");
+        if std::path::Path::new(&candidate_bus).exists() {
+            pairs.push(("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={candidate_bus}")));
+        }
+    }
+
+    for vm_key in [
+        "LIBGL_ALWAYS_SOFTWARE",
+        "WLR_NO_HARDWARE_CURSORS",
+        "WLR_RENDERER_ALLOW_SOFTWARE",
+        "GALLIUM_DRIVER",
+    ] {
+        if let Ok(val) = std::env::var(vm_key) {
+            if !val.is_empty() {
+                pairs.push((vm_key, val));
+            }
+        }
+    }
+
+    pairs
+}
+
+/// Synchronizes graphical session environment variables with D-Bus and `systemd --user`
+/// asynchronously so portals, Firefox, and Steam always see `WAYLAND_DISPLAY` and `DISPLAY`.
+fn sync_activation_environment() {
+    let env_pairs = resolved_gui_env();
+    let var_names: Vec<&'static str> = env_pairs.iter().map(|(k, _)| *k).collect();
+
+    let mut dbus_cmd = tokio::process::Command::new("dbus-update-activation-environment");
+    dbus_cmd
+        .arg("--systemd")
+        .args(&var_names)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (k, v) in &env_pairs {
+        dbus_cmd.env(k, v);
+    }
+    let _ = dbus_cmd.spawn();
+
+    let mut sysd_cmd = tokio::process::Command::new("systemctl");
+    sysd_cmd
+        .args(["--user", "import-environment"])
+        .args(&var_names)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (k, v) in &env_pairs {
+        sysd_cmd.env(k, v);
+    }
+    let _ = sysd_cmd.spawn();
+}
+
+/// Spawns a desktop application detached from the compositor event loop with
+/// complete Wayland, XWayland, D-Bus, and toolkit environment variables populated.
+fn spawn_compositor_app(binary: &str) {
+    let env_pairs = resolved_gui_env();
+    let wayland_display = env_pairs
+        .iter()
+        .find(|(k, _)| *k == "WAYLAND_DISPLAY")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("wayland-0");
+    let x11_display = env_pairs
+        .iter()
+        .find(|(k, _)| *k == "DISPLAY")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or(":0");
 
     let mut cmd = tokio::process::Command::new(binary);
-    cmd.env("WAYLAND_DISPLAY", &wayland_display)
-        .env("DISPLAY", &x11_display)
-        .env("XDG_SESSION_TYPE", "wayland")
-        .env("XDG_CURRENT_DESKTOP", "FurrytiesOS")
-        .stdin(Stdio::null())
+    for (k, v) in &env_pairs {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 

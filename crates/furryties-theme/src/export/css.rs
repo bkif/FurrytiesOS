@@ -106,6 +106,10 @@ pub fn export_css(scheme: &ThemeScheme) -> String {
         glass.corner_radius
     );
 
+    let _ = writeln!(out, "  --furryties-glass-rim-bright: rgba(255, 255, 255, 0.28);");
+    let _ = writeln!(out, "  --furryties-glass-rim-soft: rgba(255, 255, 255, 0.08);");
+    let _ = writeln!(out, "  --furryties-glass-sheen: linear-gradient(155deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.03) 42%, rgba(255, 255, 255, 0.00) 100%);");
+
     for (idx, color) in scheme.ansi_16.iter().enumerate() {
         let _ = writeln!(out, "  --furryties-ansi-{idx}: {};", color.to_hex());
     }
@@ -113,7 +117,8 @@ pub fn export_css(scheme: &ThemeScheme) -> String {
     let _ = writeln!(out, "}}");
     let _ = writeln!(
         out,
-        "\n.furryties-glass-surface {{\n  background: var(--furryties-glass-tint);\n  backdrop-filter: blur(var(--furryties-glass-blur)) saturate(1.28);\n  border: 1px solid var(--furryties-glass-rim);\n  border-radius: var(--furryties-glass-radius);\n  box-shadow: 0 18px 42px var(--furryties-glass-shadow);\n}}"
+        "\n.furryties-glass-surface {{\n  background: var(--furryties-glass-sheen), var(--furryties-glass-tint);\n  backdrop-filter: blur(var(--furryties-glass-blur)) saturate(1.35) contrast(1.04);\n  -webkit-backdrop-filter: blur(var(--furryties-glass-blur)) saturate(1.35) contrast(1.04);\n  border: 1px solid var(--furryties-glass-rim-soft);\n  border-top-color: var(--furryties-glass-rim-bright);\n  border-left-color: var(--furryties-glass-rim-bright);\n  border-radius: var(--furryties-glass-radius);\n  box-shadow:\n    inset 0 1px 0 rgba(255, 255, 255, 0.24),\n    inset 1px 0 0 rgba(255, 255, 255, 0.14),\n    0 18px 42px var(--furryties-glass-shadow);\n  transition: background 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 180ms ease;\n}}\n\n.furryties-glass-surface:hover {{\n  border-top-color: rgba(255, 255, 255, 0.38);\n  border-left-color: rgba(255, 255, 255, 0.32);\n  box-shadow:\n    inset 0 1px 0 rgba(255, 255, 255, 0.32),\n    inset 1px 0 0 rgba(255, 255, 255, 0.20),\n    0 20px 46px var(--furryties-glass-shadow);\n}}\n\n.furryties-glass-surface:focus-visible {{\n  outline: 1px solid var(--furryties-primary);\n  outline-offset: 2px;\n}}"
     );
     out
 }
+

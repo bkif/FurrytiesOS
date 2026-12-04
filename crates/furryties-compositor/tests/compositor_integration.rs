@@ -818,3 +818,74 @@ fn interactive_files_launcher_settings_and_power_apps() {
     }
 }
 
+#[test]
+fn pty_env_preserves_wayland_display_and_launcher_exposes_firefox_and_steam() {
+    use furryties_compositor::apps::launcher::LauncherApp;
+    use furryties_compositor::apps::terminal::collect_pty_env_entries;
+    use furryties_compositor::apps::{AppCommand, InteractiveApp};
+    use furryties_compositor::input::evdev::{KEY_A, KEY_ENTER};
+    use furryties_compositor::input::keybinds::{match_keybind, KeybindOutcome, Modifiers};
+
+    let env_entries = collect_pty_env_entries();
+    for required_prefix in [
+        "WAYLAND_DISPLAY=",
+        "DISPLAY=",
+        "XDG_RUNTIME_DIR=",
+        "XDG_SESSION_TYPE=wayland",
+        "XDG_CURRENT_DESKTOP=",
+        "XDG_SESSION_DESKTOP=",
+        "MOZ_ENABLE_WAYLAND=1",
+        "GDK_BACKEND=wayland,x11,*",
+        "QT_QPA_PLATFORM=wayland;xcb",
+        "SDL_VIDEODRIVER=wayland",
+        "ELECTRON_OZONE_PLATFORM_HINT=auto",
+    ] {
+        assert!(
+            env_entries.iter().any(|e| e.starts_with(required_prefix)),
+            "PTY environment must contain entry starting with '{required_prefix}'"
+        );
+    }
+
+    // Super+B -> firefox, Super+G -> steam
+    let sup = Modifiers {
+        super_key: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        match_keybind(sup, "b"),
+        Some(KeybindOutcome::Spawn("firefox".into()))
+    );
+    assert_eq!(
+        match_keybind(sup, "g"),
+        Some(KeybindOutcome::Spawn("steam".into()))
+    );
+
+    // Launcher filters Firefox and Steam
+    let mut launcher = LauncherApp::new();
+    let plain = Modifiers::default();
+    for c in "fire".chars() {
+        launcher.handle_key(KEY_A, plain, Some(c));
+    }
+    assert_eq!(
+        launcher.filtered_items()[0].app_id.as_deref(),
+        Some("firefox")
+    );
+    assert_eq!(
+        launcher.handle_key(KEY_ENTER, plain, None),
+        AppCommand::LaunchApp("firefox".into())
+    );
+
+    for c in "steam".chars() {
+        launcher.handle_key(KEY_A, plain, Some(c));
+    }
+    assert_eq!(
+        launcher.filtered_items()[0].app_id.as_deref(),
+        Some("steam")
+    );
+    assert_eq!(
+        launcher.handle_key(KEY_ENTER, plain, None),
+        AppCommand::LaunchApp("steam".into())
+    );
+}
+
+

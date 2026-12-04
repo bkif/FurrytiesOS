@@ -25,6 +25,90 @@ use std::thread::JoinHandle;
 const DEFAULT_FG: [u8; 3] = [232, 236, 246];
 const MAX_SCROLLBACK: usize = 600;
 
+/// Builds the complete `KEY=VALUE` environment passed to interactive PTY shells so
+/// GUI applications (`firefox`, `steam`, Qt/GTK/Electron apps) launched from
+/// `furryties-term` never lose `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR`,
+/// D-Bus session addressing, or VM software-GL fallback settings.
+pub fn collect_pty_env_entries() -> Vec<String> {
+    let home_val = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+    let path_val = std::env::var("PATH")
+        .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/bin:/bin".into());
+    let user_val = std::env::var("USER").unwrap_or_else(|_| "furryties".into());
+    let lang_val = std::env::var("LANG").unwrap_or_else(|_| "fr_CH.UTF-8".into());
+    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| {
+        #[cfg(target_os = "linux")]
+        {
+            format!("/run/user/{}", unsafe { libc::geteuid() })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            "/run/user/1000".to_string()
+        }
+    });
+    let wayland_display =
+        std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".to_string());
+    let x11_display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+    let current_desktop =
+        std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "Furryties".to_string());
+    let session_desktop =
+        std::env::var("XDG_SESSION_DESKTOP").unwrap_or_else(|_| "furryties".to_string());
+    let xkb_layout = std::env::var("XKB_DEFAULT_LAYOUT").unwrap_or_else(|_| "ch".to_string());
+    let xkb_variant = std::env::var("XKB_DEFAULT_VARIANT").unwrap_or_else(|_| "fr".to_string());
+
+    let mut entries = vec![
+        "TERM=xterm-256color".to_string(),
+        "COLORTERM=truecolor".to_string(),
+        "PS1=\\u@\\h:\\w\\$ ".to_string(),
+        format!("HOME={home_val}"),
+        format!("PATH={path_val}"),
+        format!("USER={user_val}"),
+        format!("LANG={lang_val}"),
+        format!("XDG_RUNTIME_DIR={runtime_dir}"),
+        format!("WAYLAND_DISPLAY={wayland_display}"),
+        format!("DISPLAY={x11_display}"),
+        "XDG_SESSION_TYPE=wayland".to_string(),
+        format!("XDG_CURRENT_DESKTOP={current_desktop}"),
+        format!("XDG_SESSION_DESKTOP={session_desktop}"),
+        "MOZ_ENABLE_WAYLAND=1".to_string(),
+        "GDK_BACKEND=wayland,x11,*".to_string(),
+        "QT_QPA_PLATFORM=wayland;xcb".to_string(),
+        "QT_WAYLAND_DISABLE_WINDOWDECORATION=1".to_string(),
+        "SDL_VIDEODRIVER=wayland".to_string(),
+        "CLUTTER_BACKEND=wayland".to_string(),
+        "ELECTRON_OZONE_PLATFORM_HINT=auto".to_string(),
+        format!("XKB_DEFAULT_LAYOUT={xkb_layout}"),
+        format!("XKB_DEFAULT_VARIANT={xkb_variant}"),
+    ];
+
+    if let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+        if !bus.is_empty() {
+            entries.push(format!("DBUS_SESSION_BUS_ADDRESS={bus}"));
+        }
+    } else {
+        let candidate_bus = format!("{runtime_dir}/bus");
+        if std::path::Path::new(&candidate_bus).exists() {
+            entries.push(format!("DBUS_SESSION_BUS_ADDRESS=unix:path={candidate_bus}"));
+        }
+    }
+
+    for optional_key in [
+        "LIBGL_ALWAYS_SOFTWARE",
+        "WLR_NO_HARDWARE_CURSORS",
+        "WLR_RENDERER_ALLOW_SOFTWARE",
+        "GALLIUM_DRIVER",
+        "FURRYTIES_COMPOSITOR_SOCK",
+        "FURRYTIES_DAEMON_SOCK",
+    ] {
+        if let Ok(val) = std::env::var(optional_key) {
+            if !val.is_empty() {
+                entries.push(format!("{optional_key}={val}"));
+            }
+        }
+    }
+
+    entries
+}
+
 /// Single character cell with foreground RGB color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermCell {
@@ -496,34 +580,21 @@ impl LivePty {
         }
 
         // Prepare exec arguments and environment BEFORE fork() so child performs zero heap allocations.
-        let bash_path = CString::new("/bin/bash").unwrap();
-        let sh_path = CString::new("/bin/sh").unwrap();
-        let login_flag = CString::new("-l").unwrap();
-        let term_env = CString::new("TERM=xterm-256color").unwrap();
-        let color_env = CString::new("COLORTERM=truecolor").unwrap();
-        let ps1_env = CString::new("PS1=\\u@\\h:\\w\\$ ").unwrap();
+        let bash_path = CString::new("/bin/bash").map_err(|_| "invalid bash path".to_string())?;
+        let sh_path = CString::new("/bin/sh").map_err(|_| "invalid sh path".to_string())?;
+        let login_flag = CString::new("-l").map_err(|_| "invalid login flag".to_string())?;
         let home_val = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
-        let home_env = CString::new(format!("HOME={home_val}")).unwrap();
-        let path_val = std::env::var("PATH")
-            .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/bin:/bin".into());
-        let path_env = CString::new(format!("PATH={path_val}")).unwrap();
-        let user_val = std::env::var("USER").unwrap_or_else(|_| "furryties".into());
-        let user_env = CString::new(format!("USER={user_val}")).unwrap();
-        let lang_val = std::env::var("LANG").unwrap_or_else(|_| "fr_CH.UTF-8".into());
-        let lang_env = CString::new(format!("LANG={lang_val}")).unwrap();
+        let env_entries = collect_pty_env_entries();
+        let env_cstrings: Vec<CString> = env_entries
+            .into_iter()
+            .filter_map(|entry| CString::new(entry).ok())
+            .collect();
+        let mut envp: Vec<*const libc::c_char> =
+            env_cstrings.iter().map(|c| c.as_ptr()).collect();
+        envp.push(std::ptr::null());
 
         let bash_argv = [bash_path.as_ptr(), login_flag.as_ptr(), std::ptr::null()];
         let sh_argv = [sh_path.as_ptr(), std::ptr::null()];
-        let envp = [
-            term_env.as_ptr(),
-            color_env.as_ptr(),
-            ps1_env.as_ptr(),
-            home_env.as_ptr(),
-            path_env.as_ptr(),
-            user_env.as_ptr(),
-            lang_env.as_ptr(),
-            std::ptr::null(),
-        ];
         let home_cstr = CString::new(home_val).ok();
 
         // SAFETY: Child executes strictly async-signal-safe syscalls before execve/_exit.

@@ -106,20 +106,35 @@ void main() {
     vec2 refract_uv = (u_rect.xy + local_px) / u_resolution;
     vec2 disp = grad * edge_factor * (u_refraction_ior - 1.0) * 0.008;
 
-    // Subtle RGB chromatic dispersion
+    // Subtle RGB chromatic dispersion along the refracted bevel
     float r = texture(u_blurred_bg, refract_uv + disp + vec2(u_chromatic_offset, 0.0)).r;
     float g = texture(u_blurred_bg, refract_uv + disp).g;
     float b = texture(u_blurred_bg, refract_uv + disp - vec2(u_chromatic_offset, 0.0)).b;
     vec3 refracted = vec3(r, g, b);
 
-    // Blend obsidian glass tint
+    // Backdrop vibrancy lift so wallpaper hues glow through smoked glass instead of muddying
+    float luma = dot(refracted, vec3(0.2126, 0.7152, 0.0722));
+    refracted = clamp(mix(vec3(luma), refracted, 1.32) * 1.04, 0.0, 1.0);
+
+    // Blend layered translucent glass tint
     vec3 glass = mix(refracted, u_tint_rgba.rgb, u_tint_rgba.a);
 
-    // 1px top-left Fresnel specular rim highlight
-    float rim = smoothstep(-1.5, -0.2, dist) * (1.0 - smoothstep(-0.2, 0.6, dist));
-    float top_left = clamp(dot(normalize(-grad), normalize(vec2(1.0, 1.0))) * 0.65 + 0.35, 0.0, 1.0);
-    glass += u_specular_rim_rgba.rgb * (u_specular_rim_rgba.a * rim * top_left);
+    // Soft internal top-edge luminous sheen (tactile curved glass falloff)
+    float top_sheen = pow(clamp(1.0 - v_uv.y, 0.0, 1.0), 3.0) * 0.075;
+    glass += vec3(1.0) * top_sheen;
 
-    o_color = vec4(glass, mask);
+    // Subtle frosted micro-grain dithering to prevent dark gradient banding
+    float grain = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014;
+    glass += vec3(grain);
+
+    // Directional 1px top-left Fresnel specular rim highlight (bright top/left -> soft bottom/right)
+    float rim = smoothstep(-1.6, -0.25, dist) * (1.0 - smoothstep(-0.25, 0.6, dist));
+    float top_left = clamp(dot(normalize(-grad), normalize(vec2(1.0, 1.0))) * 0.65 + 0.35, 0.0, 1.0);
+    float spec_alpha = mix(0.08, max(0.28, u_specular_rim_rgba.a), top_left);
+    vec3 rim_color = mix(u_specular_rim_rgba.rgb, vec3(1.0), 0.55 * top_left);
+    glass += rim_color * (spec_alpha * rim);
+
+    o_color = vec4(clamp(glass, 0.0, 1.0), mask);
 }
 "#;
+

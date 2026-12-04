@@ -11,7 +11,7 @@ pub fn export_compositor_conf(scheme: &ThemeScheme) -> String {
     let glass = compute_glass_uniforms(scheme);
     let rgba_hex = |c: Srgb, a: u8| format!("rgba({:02x}{:02x}{:02x}{:02x})", c.r, c.g, c.b, a);
     format!(
-        "# FurrytiesOS Compositor Theme Variables (seed: {seed})\n\
+        "# FurrytiesOS Compositor / Hyprland Liquid Glass Theme Variables (seed: {seed})\n\
          $furryties_primary = {p}\n\
          $furryties_secondary = {s}\n\
          $furryties_tertiary = {ter}\n\
@@ -20,9 +20,15 @@ pub fn export_compositor_conf(scheme: &ThemeScheme) -> String {
          $furryties_on_surface = {onsurf}\n\
          $furryties_outline = {outline}\n\
          $furryties_error = {err}\n\
+         $furryties_glass_tint = {glass_tint}\n\
+         $furryties_glass_rim_bright = rgba(ffffff47)\n\
+         $furryties_glass_rim_soft = rgba(ffffff14)\n\
+         $furryties_glass_shadow = rgba(0507126e)\n\
          $furryties_border_active = {p} {ter} 45deg\n\
          $furryties_border_inactive = {out_dim}\n\
          $furryties_blur_radius = {blur:.1}\n\
+         $furryties_kawase_passes = {passes}\n\
+         $furryties_vibrancy = 0.25\n\
          $furryties_corner_radius = {rad:.1}\n",
         seed = scheme.seed.to_hex(),
         p = rgba_hex(t.primary, 0xFF),
@@ -33,8 +39,10 @@ pub fn export_compositor_conf(scheme: &ThemeScheme) -> String {
         onsurf = rgba_hex(t.on_surface, 0xFF),
         outline = rgba_hex(t.outline, 0xCC),
         err = rgba_hex(t.error, 0xFF),
-        out_dim = rgba_hex(t.outline_variant, 0x88),
+        glass_tint = rgba_hex(t.surface_container, 0x3D),
+        out_dim = rgba_hex(t.outline_variant, 0x44),
         blur = glass.blur_radius,
+        passes = glass.kawase_passes,
         rad = glass.corner_radius,
     )
 }

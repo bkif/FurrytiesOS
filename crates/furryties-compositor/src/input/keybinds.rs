@@ -63,6 +63,8 @@ pub fn match_keybind(mods: Modifiers, keysym: &str) -> Option<KeybindOutcome> {
         (false, "m") | (false, "M") => Some(KeybindOutcome::Spawn("furryties-monitor".into())),
         (false, "s") | (false, "S") => Some(KeybindOutcome::Spawn("furryties-settings".into())),
         (false, "d") | (false, "D") => Some(KeybindOutcome::Spawn("furryties-code".into())),
+        (false, "b") | (false, "B") => Some(KeybindOutcome::Spawn("firefox".into())),
+        (false, "g") | (false, "G") => Some(KeybindOutcome::Spawn("steam".into())),
         (false, "a") | (false, "A") => {
             Some(KeybindOutcome::Action(CompositorAction::ToggleAiDrawer))
         }
@@ -136,6 +138,14 @@ mod tests {
         assert_eq!(
             match_keybind(sup, "m"),
             Some(KeybindOutcome::Spawn("furryties-monitor".into()))
+        );
+        assert_eq!(
+            match_keybind(sup, "b"),
+            Some(KeybindOutcome::Spawn("firefox".into()))
+        );
+        assert_eq!(
+            match_keybind(sup, "g"),
+            Some(KeybindOutcome::Spawn("steam".into()))
         );
         assert_eq!(
             match_keybind(sup, "Tab"),

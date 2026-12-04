@@ -16,8 +16,10 @@ pub struct LauncherItem {
     pub command: Option<String>,
 }
 
-const BUILTIN_APPS: [(&str, &str, &str); 7] = [
+const BUILTIN_APPS: [(&str, &str, &str); 9] = [
     ("Terminal", "Interactive Bash PTY Shell  [Super+Enter]", "furryties-term"),
+    ("Firefox", "Wayland Web Browser  [Super+B]", "firefox"),
+    ("Steam", "PC Gaming & Proton Launcher  [Super+G]", "steam"),
     ("Files", "Filesystem Explorer & Wallpaper Picker  [Super+E]", "furryties-files"),
     ("System Monitor", "Live /proc CPU, RAM & Processes  [Super+M]", "furryties-monitor"),
     ("Code Editor", "Interactive Multi-Line Text Editor  [Super+D]", "furryties-code"),

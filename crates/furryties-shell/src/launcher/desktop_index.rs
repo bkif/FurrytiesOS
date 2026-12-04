@@ -103,6 +103,8 @@ impl DesktopIndex {
             ("furryties-pkg", "Furryties Packages", "furryties-pkg", "Pacman & AUR package manager", &["System", "PackageManager"][..]),
             ("furryties-settings", "Furryties Settings", "furryties-settings", "System & Liquid Glass settings", &["Settings"][..]),
             ("furryties-ai", "Furryties AI", "furryties-ai", "Local Ollama AI assistant", &["Development", "Utility"][..]),
+            ("firefox", "Firefox", "firefox", "Wayland Web Browser", &["Network", "WebBrowser"][..]),
+            ("steam", "Steam", "steam", "PC Gaming & Proton Launcher", &["Game", "Amusement"][..]),
         ];
         for (id, name, exec, comment, cats) in builtins {
             if !self.entries.iter().any(|e| e.id == id) {

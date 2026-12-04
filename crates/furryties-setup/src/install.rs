@@ -274,13 +274,23 @@ pub fn resolve_packages(cfg: &InstallConfig) -> Vec<&'static str> {
         "sudo",
         "seatd",
         "polkit",
+        "dbus",
         "xorg-xwayland",
         "wayland",
+        "hyprland",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-hyprland",
+        "xdg-desktop-portal-gtk",
         "mesa",
+        "lib32-mesa",
         "vulkan-icd-loader",
+        "lib32-vulkan-icd-loader",
+        "firefox",
+        "steam",
         "ffmpeg",
         "terminus-font",
         "noto-fonts",
+        "ttf-liberation",
         "ttf-jetbrains-mono-nerd",
     ];
 
@@ -378,7 +388,7 @@ pub fn build_chroot_script(cfg: &InstallConfig) -> String {
          locale-gen\n\
          printf 'LANG={locale}\\nLC_COLLATE=C\\n' > /etc/locale.conf\n\
          printf 'KEYMAP={keymap}\\nFONT=ter-v16n\\n' > /etc/vconsole.conf\n\
-         printf 'XKB_DEFAULT_LAYOUT={xkb_layout}\\nXKB_DEFAULT_VARIANT={xkb_variant}\\n' >> /etc/environment\n\
+         printf 'XKB_DEFAULT_LAYOUT={xkb_layout}\\nXKB_DEFAULT_VARIANT={xkb_variant}\\nMOZ_ENABLE_WAYLAND=1\\nGDK_BACKEND=wayland,x11,*\\nQT_QPA_PLATFORM=wayland;xcb\\nSDL_VIDEODRIVER=wayland\\nELECTRON_OZONE_PLATFORM_HINT=auto\\n' >> /etc/environment\n\
          echo '{host}' > /etc/hostname\n\
          sed -i 's|^HOOKS=.*|{hooks}|' /etc/mkinitcpio.conf\n\
          mkinitcpio -P\n\
@@ -390,8 +400,10 @@ pub fn build_chroot_script(cfg: &InstallConfig) -> String {
            useradd -m ${{EXTRA_GROUPS:+-G \"$EXTRA_GROUPS\"}} -s /bin/bash {user}\n\
            echo '{user}:{user}' | chpasswd\n\
          fi\n\
-         mkdir -p /home/{user}/.config/furryties\n\
+         mkdir -p /home/{user}/.config/furryties /home/{user}/.config/hypr /home/{user}/.config/matugen\n\
          if [ -d /etc/skel/.config/furryties ]; then cp -a /etc/skel/.config/furryties/. /home/{user}/.config/furryties/; fi\n\
+         if [ -d /etc/skel/.config/hypr ]; then cp -a /etc/skel/.config/hypr/. /home/{user}/.config/hypr/; fi\n\
+         if [ -d /etc/skel/.config/matugen ]; then cp -a /etc/skel/.config/matugen/. /home/{user}/.config/matugen/; fi\n\
          if [ -f /etc/skel/.bash_profile ]; then cp -a /etc/skel/.bash_profile /home/{user}/.bash_profile; fi\n\
          chown -R {user}:{user} /home/{user}\n\
          echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-wheel\n\
@@ -534,29 +546,34 @@ pub fn render_installed_bash_profile() -> &'static str {
     "# ~/.bash_profile — FurrytiesOS Installed System Automatic Graphical Session Launcher\n\
 [[ -f ~/.bashrc ]] && . ~/.bashrc\n\
 if [[ -z \"${DISPLAY:-}\" && -z \"${WAYLAND_DISPLAY:-}\" && \"$(tty 2>/dev/null || true)\" == \"/dev/tty1\" ]]; then\n\
-    export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n\
-    mkdir -p \"$XDG_RUNTIME_DIR\"\n\
-    chmod 700 \"$XDG_RUNTIME_DIR\"\n\
-    _use_sw_gl=0\n\
-    if [[ ! -e /dev/dri/renderD128 ]] || grep -qw \"nomodeset\" /proc/cmdline 2>/dev/null; then\n\
-        _use_sw_gl=1\n\
-    elif command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet; then\n\
-        _drm_driver=\"\"\n\
-        for _card in /sys/class/drm/card*/device/uevent; do\n\
-            if [[ -r \"$_card\" ]]; then\n\
-                _drm_driver=\"$(grep -m1 '^DRIVER=' \"$_card\" 2>/dev/null | cut -d= -f2 || true)\"\n\
-                [[ -n \"$_drm_driver\" ]] && break\n\
-            fi\n\
-        done\n\
-        case \"$_drm_driver\" in\n\
-            virtio_gpu|amdgpu|i915|xe|nouveau|nvidia) ;;\n\
-            *) _use_sw_gl=1 ;;\n\
-        esac\n\
-    fi\n\
-    if [[ \"$_use_sw_gl\" -eq 1 ]]; then\n\
-        export LIBGL_ALWAYS_SOFTWARE=1\n\
-        export WLR_RENDERER_ALLOW_SOFTWARE=1\n\
-        export GALLIUM_DRIVER=llvmpipe\n\
+    if [[ -r /usr/local/bin/furryties-session-env.sh ]]; then\n\
+        source /usr/local/bin/furryties-session-env.sh\n\
+    else\n\
+        export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n\
+        mkdir -p \"$XDG_RUNTIME_DIR\"\n\
+        chmod 700 \"$XDG_RUNTIME_DIR\"\n\
+        _use_sw_gl=0\n\
+        if [[ ! -e /dev/dri/renderD128 ]] || grep -qw \"nomodeset\" /proc/cmdline 2>/dev/null; then\n\
+            _use_sw_gl=1\n\
+        elif command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet; then\n\
+            _drm_driver=\"\"\n\
+            for _card in /sys/class/drm/card*/device/uevent; do\n\
+                if [[ -r \"$_card\" ]]; then\n\
+                    _drm_driver=\"$(grep -m1 '^DRIVER=' \"$_card\" 2>/dev/null | cut -d= -f2 || true)\"\n\
+                    [[ -n \"$_drm_driver\" ]] && break\n\
+                fi\n\
+            done\n\
+            case \"$_drm_driver\" in\n\
+                virtio_gpu|amdgpu|i915|xe|nouveau|nvidia) ;;\n\
+                *) _use_sw_gl=1 ;;\n\
+            esac\n\
+        fi\n\
+        if [[ \"$_use_sw_gl\" -eq 1 ]]; then\n\
+            export WLR_NO_HARDWARE_CURSORS=1\n\
+            export LIBGL_ALWAYS_SOFTWARE=1\n\
+            export WLR_RENDERER_ALLOW_SOFTWARE=1\n\
+            export GALLIUM_DRIVER=llvmpipe\n\
+        fi\n\
     fi\n\
     if [[ -x /usr/local/bin/furryties-session ]]; then\n\
         exec /usr/local/bin/furryties-session\n\
@@ -885,6 +902,8 @@ pub fn execute_installation_plan(
         "mkdir -p /mnt/usr/local/bin && cp -a /usr/local/bin/furryties* /mnt/usr/local/bin/ && chmod 755 /mnt/usr/local/bin/furryties*",
         "mkdir -p /mnt/usr/share/backgrounds/furryties && if [ -d /usr/share/backgrounds/furryties ]; then cp -a /usr/share/backgrounds/furryties/. /mnt/usr/share/backgrounds/furryties/; fi",
         "mkdir -p /mnt/etc/skel/.config/furryties && if [ -d /etc/skel/.config/furryties ]; then cp -a /etc/skel/.config/furryties/. /mnt/etc/skel/.config/furryties/; fi",
+        "mkdir -p /mnt/etc/skel/.config/hypr && if [ -d /etc/skel/.config/hypr ]; then cp -a /etc/skel/.config/hypr/. /mnt/etc/skel/.config/hypr/; fi",
+        "mkdir -p /mnt/etc/skel/.config/matugen && if [ -d /etc/skel/.config/matugen ]; then cp -a /etc/skel/.config/matugen/. /mnt/etc/skel/.config/matugen/; fi",
         "mkdir -p /mnt/etc/systemd/system && if [ -f /etc/systemd/system/furrytiesd.service ]; then cp -a /etc/systemd/system/furrytiesd.service /mnt/etc/systemd/system/furrytiesd.service; fi",
     ];
     for cmd in provision_cmds {

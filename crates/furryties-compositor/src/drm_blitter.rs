@@ -265,8 +265,9 @@ impl<'a> Xrgb8888Canvas<'a> {
         Ok(())
     }
 
-    /// Blends an anti-aliased rounded-rectangle Liquid Glass panel with an optional
-    /// 1.5 px Fresnel rim highlight directly onto the XRGB8888 canvas.
+    /// Blends an anti-aliased rounded-rectangle Liquid Glass panel onto the XRGB8888 canvas
+    /// with a fast 2-pass separable backdrop blur, chromatic vibrancy lift, internal top-edge
+    /// luminous sheen, and a directional top-left Fresnel specular rim highlight.
     pub fn blend_rounded_glass_rect(
         &mut self,
         rect: Rect,
@@ -293,9 +294,42 @@ impl<'a> Xrgb8888Canvas<'a> {
         let rim_b = rim_rgba[2].clamp(0.0, 1.0) * 255.0;
         let rim_a = rim_rgba[3].clamp(0.0, 1.0);
 
+        // Compute a fast 2x-downsampled 2-pass separable box blur of the underlying backdrop
+        // for translucent glass panels so live video/wallpaper glows softly through the surface.
+        let clip_w = clip.width() as usize;
+        let clip_h = clip.height() as usize;
+        let blur_buf = if clip_w >= 6 && clip_h >= 6 && tint_a < 0.96 {
+            let scale: usize = if clip_w * clip_h > 48_000 { 2 } else { 1 };
+            let bw = (clip_w / scale).max(1);
+            let bh = (clip_h / scale).max(1);
+            let mut src = vec![0u8; bw * bh * 3];
+            for by in 0..bh {
+                let sy = (clip.y1 as usize + by * scale).min(self.height as usize - 1);
+                let row = sy * self.pitch_bytes;
+                for bx in 0..bw {
+                    let sx = (clip.x1 as usize + bx * scale).min(self.width as usize - 1);
+                    let off = row + sx * 4;
+                    let di = (by * bw + bx) * 3;
+                    src[di] = self.data[off + 2];
+                    src[di + 1] = self.data[off + 1];
+                    src[di + 2] = self.data[off];
+                }
+            }
+            let blur_r = if scale == 2 { 4usize } else { 5usize };
+            let blurred = separable_box_blur_rgb(&src, bw, bh, blur_r);
+            Some((blurred, bw, bh, scale))
+        } else {
+            None
+        };
+
+        let inv_h = 1.0 / rect.height.max(1.0);
+
         for y in clip.y1..clip.y2 {
             let py = (y as f32 + 0.5) - cy;
+            let local_v = ((y as f32 - rect.y) * inv_h).clamp(0.0, 1.0);
+            let top_sheen = (1.0 - local_v).powi(3) * 14.0;
             let row_start = (y as usize) * self.pitch_bytes;
+
             for x in clip.x1..clip.x2 {
                 let px = (x as f32 + 0.5) - cx;
                 let sdf = rounded_box_sdf(px, py, half_w, half_h, radius);
@@ -308,20 +342,61 @@ impl<'a> Xrgb8888Canvas<'a> {
                 let effective_a = tint_a * coverage;
 
                 let off = row_start + (x as usize) * 4;
-                let dst_b = self.data[off] as f32;
-                let dst_g = self.data[off + 1] as f32;
-                let dst_r = self.data[off + 2] as f32;
+                let (bg_r, bg_g, bg_b) = if let Some((ref buf, bw, bh, scale)) = blur_buf {
+                    let bx = ((x - clip.x1) as usize / scale).min(bw - 1);
+                    let by = ((y - clip.y1) as usize / scale).min(bh - 1);
+                    let bi = (by * bw + bx) * 3;
+                    let br = buf[bi] as f32;
+                    let bg = buf[bi + 1] as f32;
+                    let bb = buf[bi + 2] as f32;
+                    // Subtle vibrancy/saturation boost (1.24x) so backdrop hues remain luminous
+                    let luma = br * 0.2126 + bg * 0.7152 + bb * 0.0722;
+                    let sat = 1.24;
+                    let vr = (luma + (br - luma) * sat).clamp(0.0, 255.0);
+                    let vg = (luma + (bg - luma) * sat).clamp(0.0, 255.0);
+                    let vb = (luma + (bb - luma) * sat).clamp(0.0, 255.0);
+                    // Blend blurred vibrant backdrop inside AA coverage
+                    let dst_r = self.data[off + 2] as f32;
+                    let dst_g = self.data[off + 1] as f32;
+                    let dst_b = self.data[off] as f32;
+                    (
+                        vr * coverage + dst_r * (1.0 - coverage),
+                        vg * coverage + dst_g * (1.0 - coverage),
+                        vb * coverage + dst_b * (1.0 - coverage),
+                    )
+                } else {
+                    (
+                        self.data[off + 2] as f32,
+                        self.data[off + 1] as f32,
+                        self.data[off] as f32,
+                    )
+                };
 
-                let mut out_r = tint_r * effective_a + dst_r * (1.0 - effective_a);
-                let mut out_g = tint_g * effective_a + dst_g * (1.0 - effective_a);
-                let mut out_b = tint_b * effective_a + dst_b * (1.0 - effective_a);
+                let mut out_r = tint_r * effective_a + bg_r * (1.0 - effective_a) + top_sheen * coverage;
+                let mut out_g = tint_g * effective_a + bg_g * (1.0 - effective_a) + top_sheen * coverage;
+                let mut out_b = tint_b * effective_a + bg_b * (1.0 - effective_a) + top_sheen * coverage;
 
-                // Inner specular rim band within [-1.6, 0.25] px of the SDF perimeter
-                if rim_a > 0.001 && sdf > -1.6 && sdf < 0.25 {
-                    let rim_weight = (1.0 - (sdf + 0.75).abs() / 1.0).clamp(0.0, 1.0) * rim_a * coverage;
-                    out_r = rim_r * rim_weight + out_r * (1.0 - rim_weight);
-                    out_g = rim_g * rim_weight + out_g * (1.0 - rim_weight);
-                    out_b = rim_b * rim_weight + out_b * (1.0 - rim_weight);
+                // Directional Fresnel specular rim highlight within [-1.8, 0.3] px of the SDF perimeter:
+                // bright top-left edge (~0.28+ specular white/accent) fading to soft bottom-right (~0.08).
+                if sdf > -1.8 && sdf < 0.3 {
+                    let norm_len = (px * px + py * py).sqrt().max(1e-4);
+                    let dir_dot = ((-px / norm_len) * 0.7071 + (-py / norm_len) * 0.7071)
+                        .clamp(-1.0, 1.0);
+                    let top_left = (dir_dot * 0.5 + 0.5).clamp(0.0, 1.0);
+                    let band = (1.0 - (sdf + 0.75).abs() / 1.05).clamp(0.0, 1.0);
+                    let base_rim_a = if rim_a > 0.001 {
+                        rim_a.max(0.28 * top_left + 0.08 * (1.0 - top_left))
+                    } else {
+                        0.28 * top_left + 0.08 * (1.0 - top_left)
+                    };
+                    let rim_weight = band * base_rim_a * (0.45 + 0.55 * top_left) * coverage;
+                    let spec_mix = 0.55 * top_left;
+                    let sr = rim_r * (1.0 - spec_mix) + 255.0 * spec_mix;
+                    let sg = rim_g * (1.0 - spec_mix) + 255.0 * spec_mix;
+                    let sb = rim_b * (1.0 - spec_mix) + 255.0 * spec_mix;
+                    out_r = sr * rim_weight + out_r * (1.0 - rim_weight);
+                    out_g = sg * rim_weight + out_g * (1.0 - rim_weight);
+                    out_b = sb * rim_weight + out_b * (1.0 - rim_weight);
                 }
 
                 self.data[off] = out_b.round().clamp(0.0, 255.0) as u8;
@@ -1362,6 +1437,82 @@ pub fn rounded_box_sdf(px: f32, py: f32, half_w: f32, half_h: f32, radius: f32) 
     outside + inside - radius
 }
 
+/// Fast 2-pass separable RGB box blur (Gaussian approximation) used by the software
+/// Liquid Glass blitter to refract live wallpaper content softly behind glass surfaces.
+fn separable_box_blur_rgb(src: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
+    let expected = width.saturating_mul(height).saturating_mul(3);
+    if width == 0 || height == 0 || radius == 0 || src.len() < expected {
+        return src.to_vec();
+    }
+    let r = radius as isize;
+    let denom = (radius * 2 + 1) as u32;
+    let max_x = width as isize - 1;
+    let max_y = height as isize - 1;
+
+    let mut cur = src[..expected].to_vec();
+    let mut horiz = vec![0u8; expected];
+    let mut next = vec![0u8; expected];
+
+    for _pass in 0..2 {
+        // Horizontal sliding-window pass
+        for y in 0..height {
+            let row = y * width;
+            let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+            for k in -r..=r {
+                let sx = k.clamp(0, max_x) as usize;
+                let idx = (row + sx) * 3;
+                sr += u32::from(cur[idx]);
+                sg += u32::from(cur[idx + 1]);
+                sb += u32::from(cur[idx + 2]);
+            }
+            for x in 0..width {
+                let dst = (row + x) * 3;
+                horiz[dst] = (sr / denom) as u8;
+                horiz[dst + 1] = (sg / denom) as u8;
+                horiz[dst + 2] = (sb / denom) as u8;
+
+                let old_x = (x as isize - r).clamp(0, max_x) as usize;
+                let new_x = (x as isize + r + 1).clamp(0, max_x) as usize;
+                let old_i = (row + old_x) * 3;
+                let new_i = (row + new_x) * 3;
+                sr = sr + u32::from(cur[new_i]) - u32::from(cur[old_i]);
+                sg = sg + u32::from(cur[new_i + 1]) - u32::from(cur[old_i + 1]);
+                sb = sb + u32::from(cur[new_i + 2]) - u32::from(cur[old_i + 2]);
+            }
+        }
+
+        // Vertical sliding-window pass
+        for x in 0..width {
+            let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+            for k in -r..=r {
+                let sy = k.clamp(0, max_y) as usize;
+                let idx = (sy * width + x) * 3;
+                sr += u32::from(horiz[idx]);
+                sg += u32::from(horiz[idx + 1]);
+                sb += u32::from(horiz[idx + 2]);
+            }
+            for y in 0..height {
+                let dst = (y * width + x) * 3;
+                next[dst] = (sr / denom) as u8;
+                next[dst + 1] = (sg / denom) as u8;
+                next[dst + 2] = (sb / denom) as u8;
+
+                let old_y = (y as isize - r).clamp(0, max_y) as usize;
+                let new_y = (y as isize + r + 1).clamp(0, max_y) as usize;
+                let old_i = (old_y * width + x) * 3;
+                let new_i = (new_y * width + x) * 3;
+                sr = sr + u32::from(horiz[new_i]) - u32::from(horiz[old_i]);
+                sg = sg + u32::from(horiz[new_i + 1]) - u32::from(horiz[old_i + 1]);
+                sb = sb + u32::from(horiz[new_i + 2]) - u32::from(horiz[old_i + 2]);
+            }
+        }
+
+        std::mem::swap(&mut cur, &mut next);
+    }
+
+    cur
+}
+
 #[inline]
 fn sample_rgba(buf: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
@@ -1636,4 +1787,29 @@ mod tests {
             Some(ShellClickAction::FocusWindow(1))
         );
     }
+
+    #[test]
+    fn liquid_glass_blitter_applies_backdrop_blur_and_directional_specular_rim() {
+        let mut swap = DumbBufferSwapchain::new(120, 80, 16);
+        let mut canvas = swap.back_canvas();
+        // Paint left half bright magenta, right half deep navy to create a sharp vertical edge
+        canvas.clear_rgb(10, 14, 30);
+        canvas.fill_rect_alpha(Rect::new(0.0, 0.0, 60.0, 80.0), [0.95, 0.30, 0.65, 1.0]);
+
+        canvas.blend_rounded_glass_rect(
+            Rect::new(10.0, 10.0, 100.0, 60.0),
+            12.0,
+            [0.08, 0.09, 0.14, 0.28],
+            [1.0, 1.0, 1.0, 0.28],
+        );
+
+        // Immediately right of the sharp split (x=62), blurred magenta must bleed across the boundary
+        let across_edge = canvas.get_rgb(62, 40).unwrap();
+        assert!(
+            across_edge[0] > 40,
+            "backdrop blur must bleed warm luminance across sharp wallpaper edges, got {:?}",
+            across_edge
+        );
+    }
 }
+

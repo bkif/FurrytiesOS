@@ -1555,6 +1555,8 @@ fn pretty_app_title(bin: &str) -> String {
         "furryties-settings" => "Furryties Settings".into(),
         "furryties-code" => "Furryties Code".into(),
         "furryties-ai" => "Furryties AI".into(),
+        "firefox" => "Firefox".into(),
+        "steam" => "Steam".into(),
         other => other.to_string(),
     }
 }

@@ -440,3 +440,55 @@ fn pre_partition_teardown_network_dns_and_pacstrap_safeguards() {
         "pacstrap availability check must run after pacman -Sy and before pacstrap -K /mnt"
     );
 }
+
+#[test]
+fn firefox_steam_multilib_and_wayland_portal_packages_provisioned() {
+    let required_pkgs = [
+        "firefox",
+        "steam",
+        "mesa",
+        "lib32-mesa",
+        "vulkan-icd-loader",
+        "lib32-vulkan-icd-loader",
+        "xorg-xwayland",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-hyprland",
+        "xdg-desktop-portal-gtk",
+        "ttf-liberation",
+        "noto-fonts",
+        "hyprland",
+        "dbus",
+    ];
+
+    // Bare-metal default plan
+    let bare_cfg = InstallConfig::default();
+    let bare_plan = build_full_installation_plan(&bare_cfg);
+    for pkg in required_pkgs {
+        assert!(
+            bare_plan.packages.iter().any(|p| p == pkg),
+            "default plan must include '{pkg}'"
+        );
+    }
+
+    // VM plan (even with gaming toggled off, Firefox, Steam, and 32-bit Mesa/Vulkan remain installed)
+    let mut vm_cfg = InstallConfig::for_host_environment(&[], true);
+    vm_cfg.install_gaming = false;
+    let vm_plan = build_full_installation_plan(&vm_cfg);
+    for pkg in required_pkgs {
+        assert!(
+            vm_plan.packages.iter().any(|p| p == pkg),
+            "VM plan must include '{pkg}'"
+        );
+    }
+    assert!(vm_plan.chroot_script.contains("MOZ_ENABLE_WAYLAND=1"));
+    assert!(vm_plan.chroot_script.contains("GDK_BACKEND=wayland,x11,*"));
+    assert!(vm_plan.chroot_script.contains("/etc/skel/.config/hypr"));
+    assert!(vm_plan.chroot_script.contains("/etc/skel/.config/matugen"));
+
+    let exec = DryRunInstallExecutor::default();
+    let logs = execute_installation_plan(&vm_plan, &exec).expect("dry-run vm plan");
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::Pacstrap && l.description.contains("[multilib]")));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::ProvisionFurryties && l.description.contains("/mnt/etc/skel/.config/hypr")));
+    assert!(logs.iter().any(|l| l.phase == InstallPhase::ProvisionFurryties && l.description.contains("/mnt/etc/skel/.config/matugen")));
+}
+

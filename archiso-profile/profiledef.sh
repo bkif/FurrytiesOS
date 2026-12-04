@@ -29,6 +29,7 @@ file_permissions=(
     ["/home/furryties/.config/furryties"]="1000:1000:755"
     ["/home/furryties/.config/furryties/theme.toml"]="1000:1000:644"
     ["/usr/local/bin/furryties-session"]="0:0:755"
+    ["/usr/local/bin/furryties-session-env.sh"]="0:0:755"
     ["/usr/local/bin/furrytiesd"]="0:0:755"
     ["/usr/local/bin/furryties-ctl"]="0:0:755"
     ["/usr/local/bin/furryties-compositor"]="0:0:755"

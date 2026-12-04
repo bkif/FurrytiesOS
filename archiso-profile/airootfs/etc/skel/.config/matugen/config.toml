@@ -1,0 +1,15 @@
+# FurrytiesOS Matugen Template Configuration
+# Generates synchronized Liquid Glass tokens for Hyprland and the FurrytiesOS desktop shell.
+
+[config]
+reload_apps = true
+set_wallpaper = false
+
+[templates.hyprland]
+input_path = "~/.config/matugen/templates/hyprland-colors.conf"
+output_path = "~/.config/hypr/matugen-colors.conf"
+post_hook = "hyprctl reload >/dev/null 2>&1 || true"
+
+[templates.liquid_glass_css]
+input_path = "~/.config/matugen/templates/liquid-glass.css"
+output_path = "~/.config/furryties/liquid-glass.css"

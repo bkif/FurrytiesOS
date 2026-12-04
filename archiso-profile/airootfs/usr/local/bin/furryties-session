@@ -1,49 +1,60 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export XDG_CURRENT_DESKTOP="Furryties"
-export XDG_SESSION_DESKTOP="furryties"
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Furryties}"
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-furryties}"
 export XDG_SESSION_TYPE="wayland"
-export MOZ_ENABLE_WAYLAND=1
-export QT_QPA_PLATFORM="wayland;xcb"
-export SDL_VIDEODRIVER="wayland"
-export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-ch}"
-export XKB_DEFAULT_VARIANT="${XKB_DEFAULT_VARIANT:-fr}"
-export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-caps:escape}"
 export RUST_LOG="${RUST_LOG:-info}"
+
+if [[ -r /usr/local/bin/furryties-session-env.sh ]]; then
+    # shellcheck source=/dev/null
+    source /usr/local/bin/furryties-session-env.sh
+else
+    export MOZ_ENABLE_WAYLAND=1
+    export GDK_BACKEND="wayland,x11,*"
+    export QT_QPA_PLATFORM="wayland;xcb"
+    export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+    export SDL_VIDEODRIVER="wayland"
+    export CLUTTER_BACKEND="wayland"
+    export ELECTRON_OZONE_PLATFORM_HINT="auto"
+    export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-ch}"
+    export XKB_DEFAULT_VARIANT="${XKB_DEFAULT_VARIANT:-fr}"
+    export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-caps:escape}"
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    mkdir -p "$XDG_RUNTIME_DIR/furryties"
+    chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/furryties"
+
+    # VM / software-GL fallback detection (VirtualBox VMSVGA / basic QEMU VGA / nomodeset)
+    if [[ -z "${LIBGL_ALWAYS_SOFTWARE:-}" ]]; then
+        _need_sw=0
+        if [[ ! -e /dev/dri/renderD128 ]] || grep -qw "nomodeset" /proc/cmdline 2>/dev/null; then
+            _need_sw=1
+        elif command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet; then
+            _drv=""
+            for _u in /sys/class/drm/card*/device/uevent; do
+                if [[ -r "$_u" ]]; then
+                    _drv="$(grep -m1 '^DRIVER=' "$_u" 2>/dev/null | cut -d= -f2 || true)"
+                    [[ -n "$_drv" ]] && break
+                fi
+            done
+            case "$_drv" in
+                virtio_gpu|amdgpu|i915|xe|nouveau|nvidia) ;;
+                *) _need_sw=1 ;;
+            esac
+        fi
+        if [[ "$_need_sw" -eq 1 ]]; then
+            export WLR_NO_HARDWARE_CURSORS=1
+            export LIBGL_ALWAYS_SOFTWARE=1
+            export WLR_RENDERER_ALLOW_SOFTWARE=1
+            export GALLIUM_DRIVER=llvmpipe
+        fi
+    fi
+fi
+
 if [[ -f /usr/share/backgrounds/furryties/furryties-03.mp4 ]]; then
     export FURRYTIES_DEFAULT_WALLPAPER="${FURRYTIES_DEFAULT_WALLPAPER:-/usr/share/backgrounds/furryties/furryties-03.mp4}"
 elif [[ -f /usr/share/backgrounds/furryties/default.mp4 ]]; then
     export FURRYTIES_DEFAULT_WALLPAPER="${FURRYTIES_DEFAULT_WALLPAPER:-/usr/share/backgrounds/furryties/default.mp4}"
-fi
-
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-mkdir -p "$XDG_RUNTIME_DIR/furryties"
-chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/furryties"
-
-# VM / software-GL fallback detection (VirtualBox VMSVGA / basic QEMU VGA / nomodeset)
-if [[ -z "${LIBGL_ALWAYS_SOFTWARE:-}" ]]; then
-    _need_sw=0
-    if [[ ! -e /dev/dri/renderD128 ]] || grep -qw "nomodeset" /proc/cmdline 2>/dev/null; then
-        _need_sw=1
-    elif command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet; then
-        _drv=""
-        for _u in /sys/class/drm/card*/device/uevent; do
-            if [[ -r "$_u" ]]; then
-                _drv="$(grep -m1 '^DRIVER=' "$_u" 2>/dev/null | cut -d= -f2 || true)"
-                [[ -n "$_drv" ]] && break
-            fi
-        done
-        case "$_drv" in
-            virtio_gpu|amdgpu|i915|xe|nouveau|nvidia) ;;
-            *) _need_sw=1 ;;
-        esac
-    fi
-    if [[ "$_need_sw" -eq 1 ]]; then
-        export LIBGL_ALWAYS_SOFTWARE=1
-        export WLR_RENDERER_ALLOW_SOFTWARE=1
-        export GALLIUM_DRIVER=llvmpipe
-    fi
 fi
 
 PIDS=()
@@ -88,11 +99,32 @@ fi
 wait_for_socket "$DAEMON_SOCK" 40 || true
 
 export FURRYTIES_COMPOSITOR_SOCK="${FURRYTIES_COMPOSITOR_SOCK:-$XDG_RUNTIME_DIR/furryties.sock}"
+
 /usr/local/bin/furryties-compositor &
 COMP_PID=$!
 PIDS+=("$COMP_PID")
 
 wait_for_socket "$FURRYTIES_COMPOSITOR_SOCK" 50 || true
+
+# Detect or default Wayland / XWayland display sockets AFTER compositor startup so
+# bare-metal / VM tty1 boots select DRM/KMS instead of nested Winit, then sync D-Bus & systemd
+if declare -F furryties_detect_wayland_display >/dev/null 2>&1; then
+    if _wl="$(furryties_detect_wayland_display 2>/dev/null)"; then
+        export WAYLAND_DISPLAY="$_wl"
+    fi
+fi
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+export DISPLAY="${DISPLAY:-:0}"
+if declare -F furryties_sync_dbus_systemd_env >/dev/null 2>&1; then
+    furryties_sync_dbus_systemd_env
+else
+    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+        dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP XDG_RUNTIME_DIR MOZ_ENABLE_WAYLAND GDK_BACKEND QT_QPA_PLATFORM SDL_VIDEODRIVER ELECTRON_OZONE_PLATFORM_HINT >/dev/null 2>&1 || true
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP XDG_RUNTIME_DIR MOZ_ENABLE_WAYLAND GDK_BACKEND QT_QPA_PLATFORM SDL_VIDEODRIVER ELECTRON_OZONE_PLATFORM_HINT >/dev/null 2>&1 || true
+    fi
+fi
 
 if [[ -x /usr/local/bin/furryties-shell ]]; then
     /usr/local/bin/furryties-shell &
